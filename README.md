@@ -289,6 +289,9 @@ Raw mode (sync word `|` captured bytes):
     0.001000s 2440 MHz  -55 dBm  raw AA AA AA | 03 80 A5 C3 …
 ```
 
+For planned measurement runs (exact duration, timed cues, one log per run, one ZIP for the analysis) use the
+PowerShell runner described in [Capture workflow – human and AI](../Capture-Workflow.md).
+
 ### 3.4 Record format (DLT_USER0)
 
 Every record starts with a 12-byte pseudo header (little endian), followed by the
