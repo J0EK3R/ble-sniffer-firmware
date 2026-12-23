@@ -1,0 +1,16 @@
+# Composite action: Zephyr 3.7.0 + SDK 0.16.8 toolchain (tools/setup-zephyr.sh), cached.
+# The cache key contains the hash of the setup script, so changing the script rebuilds it.
+# The toolchain lives in ${{ runner.temp }}/zephyr-build; later steps source its env.sh.
+name: Zephyr toolchain
+description: Install (or restore from cache) the toolchain used to build the firmware
+runs:
+  using: composite
+  steps:
+    - name: Restore toolchain cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/zephyr-build
+        key: zephyr-${{ runner.os }}-${{ hashFiles('tools/setup-zephyr.sh') }}
+    - name: Set up toolchain
+      shell: bash
+      run: tools/setup-zephyr.sh "${{ runner.temp }}/zephyr-build"

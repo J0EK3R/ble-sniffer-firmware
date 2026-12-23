@@ -1,0 +1,44 @@
+# Tests and firmware build on every push and pull request.
+# The tag build (release) is in release.yml.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # lupa runs the Lua dissector tests (they are skipped without it)
+      - run: pip install lupa
+      # gcc is preinstalled: the C code of the connection following is compared with its Python model
+      - run: python -m unittest discover -s tests -v
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/zephyr
+      - name: Build firmware
+        run: |
+          . "${{ runner.temp }}/zephyr-build/env.sh"
+          west build -b nrf52840_mdk_usb_dongle -p always -d build firmware
+          ls -l build/zephyr/zephyr.uf2
+      - name: Check that the committed prebuilt image is current (warning only)
+        run: |
+          cmp build/zephyr/zephyr.uf2 firmware/prebuilt/xn297l_sniffer_nrf52840_mdk_usb_dongle.uf2 \
+            || echo "::warning::build differs from firmware/prebuilt (refresh it before a release)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-uf2
+          path: build/zephyr/zephyr.uf2
+          retention-days: 14

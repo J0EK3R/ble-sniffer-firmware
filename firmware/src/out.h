@@ -48,6 +48,9 @@ void out_hex(const uint8_t *data, size_t len);   /* upper case, no separators */
 /* Hand queued bytes to the USB stack. Call regularly from the main loop. */
 void out_flush(void);
 
+/* True if nothing is waiting in the ring any more (everything was handed to the USB stack). */
+bool out_is_empty(void);
+
 /* Number of lines/chunks that had to be dropped because the ring was full. */
 uint32_t out_take_drops(void);
 

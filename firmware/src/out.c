@@ -108,6 +108,11 @@ void out_hex(const uint8_t *data, size_t len)
 	}
 }
 
+bool out_is_empty(void)
+{
+	return ring_buf_is_empty(&tx_ring);
+}
+
 void out_flush(void)
 {
 	uint8_t *data;

@@ -59,6 +59,7 @@ descrambling and the CRC check are done on the host.
 |---|---|
 | `firmware/` | Zephyr application for the **nRF52840 MDK USB Dongle** (makerdiary) |
 | `firmware/prebuilt/` | ready-to-flash `.uf2` built from this source |
+| `tools/` | release tooling: `release_manifest.py` (manifest + checksums), `setup-zephyr.sh` (toolchain); release procedure: [RELEASING.md](RELEASING.md) |
 | `extcap/xn297l_sniffer.py` | Wireshark extcap (interfaces `xn297l` and `xn297l_ble`) **and** console tool (`--print`) |
 | `extcap/ble_*.py` | helper modules of the BLE interface (pcap/PHDR output, PDU parser, session and device list, toolbar control channel) |
 | `extcap/xn297l_sniffer.bat` | Windows wrapper for the extcap |
@@ -108,8 +109,15 @@ The dongle ships with a UF2 bootloader; no programmer is needed.
 
 1. With the dongle plugged in, press the button **once**. The RGB LED turns green and a drive
    **UF2BOOT** appears (tested with UF2 bootloader 0.2.13).
-2. Copy `firmware/prebuilt/xn297l_sniffer_nrf52840_mdk_usb_dongle.uf2` (or your own
-   `build/zephyr/zephyr.uf2`) onto the drive.
+   With firmware 2.2.0 or newer running (`info` shows `caps=ble,uf2boot`) the button is not needed:
+   send `bootloader uf2` over the serial port (see [2.4](#24-serial-protocol)); the dongle answers `OK`,
+   disconnects and reappears as drive **UF2BOOT**. *(The command is implemented against the bootloader
+   sources, see [firmware/README.md](firmware/README.md#entering-the-uf2-bootloader-from-the-application);
+   it is not yet confirmed on a real dongle.)*
+2. Copy `firmware/prebuilt/xn297l_sniffer_nrf52840_mdk_usb_dongle.uf2`, the `.uf2` of a
+   [release](https://github.com/J0EK3R/ble-sniffer-firmware/releases) or your own
+   `build/zephyr/zephyr.uf2` onto the drive. The first flash of a dongle that still runs another
+   firmware (or 2.1.0 and older) always needs the button.
 3. The dongle restarts and appears as a serial port (**XN297L Sniffer**, Windows: `COMx`,
    Linux: `/dev/ttyACM0`, macOS: `/dev/cu.usbmodem…`).
 
@@ -167,6 +175,7 @@ port is open (DTR set). Any terminal program can be used.
 | `bfollow off\|<addr>[,<type>]` | BLE (firmware 2.1): follow a device. `<addr>` = 6 hex bytes in display order (`AABBCCDDEEFF` or `AA:BB:CC:DD:EE:FF`), `<type>` `0` public / `1` random (default: either). Only its advertising packets (and scan requests / responses) are reported, its CONNECT_IND is caught and the connection is followed. `off` = report all devices. A change restarts the receiver | `off` |
 | `bconn on\|off` | BLE: follow the connections of the followed device | `on` |
 | `brsp on\|off` | BLE: report scan requests / responses of the followed device | `on` |
+| `bootloader uf2` | firmware 2.2: answer `OK`, then restart into the UF2 bootloader (drive UF2BOOT) for flashing. The argument `uf2` is mandatory (a bare `bootloader` is answered with `E bootloader needs the argument uf2`) and the receiver must be stopped (`E stop the receiver first`). No further line is sent afterwards; the COM port disappears | |
 | `info` / `help` | show configuration / commands | |
 
 Answers: `OK`, `E <error>`, `I <info>` and for every frame
@@ -209,7 +218,10 @@ resumes.
 
 Output is queued in a ring buffer and never blocks the receiver; if the host reads too slowly,
 reports are dropped and announced with `I drop n=<count>` (hosts ignore unknown `I` lines).
-`info` additionally shows `mode=xn297l|ble caps=ble` (and the BLE settings in BLE mode).
+`info` additionally shows `mode=xn297l|ble caps=<list>` (and the BLE settings in BLE mode). `caps` is a
+comma separated list of capabilities; firmware 2.2.0 reports `caps=ble,uf2boot` (`uf2boot` = understands
+`bootloader uf2`). Hosts must compare the tokens, not the whole string; unknown tokens are ignored. Older
+firmware answers `bootloader` with `E unknown command (try 'help')`.
 
 The XN297L 250 kbps mode is not supported (the nRF52840 has no 250 kbps proprietary mode).
 
@@ -361,6 +373,8 @@ DissectorTable.get("xn297l.address"):add("C1C2C3C4C5", p)
 
 ## 5. Tests
 
+Run on every push and pull request by GitHub Actions (`.github/workflows/ci.yml`).
+
 ```bash
 pip install lupa              # optional: also runs the Lua tests
 cd tests && python3 -m unittest      # all tests, standard library only
@@ -396,12 +410,12 @@ Compared with the [nRF Sniffer for Bluetooth LE](https://github.com/J0EK3R/bluet
 
 Same as in [section 3.1](#31-installation), but copy **all** `extcap/*.py` files (the `ble_*.py` modules
 must be in the same folder as `xn297l_sniffer.py`; on Windows also `xn297l_sniffer.bat`) and flash
-the firmware **2.1.0** (`firmware/prebuilt/`). With an older firmware the capture stops with
+the firmware **2.1.0** or newer (`firmware/prebuilt/`, currently 2.2.0). With an older firmware the capture stops with
 the message "does not support the BLE sniffer" (2.0.0 has no connection following: "cannot follow a device").
 
 ### 6.2 Capturing in Wireshark
 
-1. Plug in the dongle, flash the 2.1.0 UF2 once (section 2.1), close every terminal program on the port.
+1. Plug in the dongle, flash the 2.2.0 UF2 once (section 2.1), close every terminal program on the port.
 2. Start Wireshark (restart it after copying the files). The interface list shows **BLE sniffer
    (nRF52840 dongle)** with its own toolbar. If it does not, check *Help - About Wireshark - Folders -
    Extcap path* and try *Capture - Refresh Interfaces*.
@@ -469,7 +483,8 @@ The PHY is not representable in the record except for the PHY bits of the flags 
 
 | Part | Verified |
 |---|---|
-| Firmware build (Zephyr 3.7.0, SDK 0.16.8), UF2 at `0x1000` | ✅ (2.1.0 rebuilt without warnings, 47.5 kB flash, 34.9 kB RAM) |
+| Firmware build (Zephyr 3.7.0, SDK 0.16.8), UF2 at `0x1000` | ✅ (2.2.0: 48.2 kB flash, 34.9 kB RAM; the build is byte-identical for other build and source directories) |
+| `bootloader uf2` (firmware 2.2.0): GPREGRET magic `0x57` taken from the bootloader sources | host / source checks ✅; **not yet tested on a real dongle** (checklist in [RELEASING.md](RELEASING.md)); releases stay pre-releases until then |
 | BLE sniffer advertising scan (firmware 2.0.0 / 2.1.0, interface `xn297l_ble`) | host side unit tests ✅; hardware test by the user: "looks good" |
 | BLE connection following (firmware 2.1.0): channel selection #1 / #2 (Core Spec sample data), follow logic (C code compiled on the host and compared with a Python model), host side | unit tests ✅; **not yet tested on hardware / in Wireshark** |
 | Python decoder, Lua decoder (Lua 5.1 … 5.4) against reference frames | ✅ |

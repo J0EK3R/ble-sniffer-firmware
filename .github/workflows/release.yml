@@ -1,0 +1,83 @@
+# Release: a tag v<MAJOR>.<MINOR>.<PATCH> builds the firmware and publishes a GitHub release with
+#   ble-sniffer-firmware-<version>-nrf52840_mdk_usb_dongle.uf2, manifest.json, SHA256SUMS.
+# The tag must match FW_VERSION in firmware/src/main.c. Every release is a PRE-RELEASE unless the
+# repository variable RELEASE_STABLE is 'true'. "Run workflow" (dry run, any branch) does everything
+# except creating the release and keeps the assets as a workflow artifact.
+# Procedure: RELEASING.md
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the release (GITHUB_TOKEN only, no other secrets)
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Tag and version are checked first: a mismatch fails before anything is built or created
+      - name: Check tag against FW_VERSION
+        run: |
+          version="$(sed -n 's/^#define FW_VERSION "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' firmware/src/main.c)"
+          [ -n "$version" ] || { echo "FW_VERSION not found"; exit 1; }
+          echo "FW_VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match FW_VERSION $version"
+            exit 1
+          fi
+
+      - run: pip install lupa
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+      - uses: ./.github/actions/zephyr
+      - name: Build firmware
+        run: |
+          . "${{ runner.temp }}/zephyr-build/env.sh"
+          west build -b nrf52840_mdk_usb_dongle -p always -d build firmware
+
+      # The build is reproducible (checked locally with a second toolchain directory), so a tag build
+      # must equal the committed image; the manual dry run only warns.
+      - name: Compare with the committed prebuilt image
+        run: |
+          if ! cmp build/zephyr/zephyr.uf2 firmware/prebuilt/xn297l_sniffer_nrf52840_mdk_usb_dongle.uf2; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              echo "::error::build differs from firmware/prebuilt - refresh the prebuilt image and tag again"
+              exit 1
+            fi
+            echo "::warning::build differs from firmware/prebuilt"
+          fi
+
+      - name: Manifest and checksums
+        run: |
+          tag_arg=()
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag_arg=(--tag "$GITHUB_REF_NAME"); fi
+          python tools/release_manifest.py --main firmware/src/main.c --uf2 build/zephyr/zephyr.uf2 \
+            --out-dir dist --commit "$GITHUB_SHA" "${tag_arg[@]}"
+          (cd dist && sha256sum -c SHA256SUMS)
+          cat dist/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/
+          retention-days: 14
+
+      - name: Create GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE: ${{ vars.RELEASE_STABLE }}
+        run: |
+          flag=(--prerelease)
+          if [ "$STABLE" = true ]; then flag=(); fi
+          gh release create "$GITHUB_REF_NAME" dist/*.uf2 dist/manifest.json dist/SHA256SUMS \
+            --title "ble-sniffer-firmware $FW_VERSION" --generate-notes "${flag[@]}"

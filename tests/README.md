@@ -11,6 +11,8 @@ Unit tests of the XN297L decoder and the BLE host side. Back to the tool: [../RE
 | `test_ble_follow.py` | connection following logic: device filter, CONNECT_IND, first window, anchors, widening, supervision, More Data, direction, gap, connection / channel map update at the instant (also across the event counter wrap), terminate, encryption; every scenario runs on the Python model ([ble_follow_model.py](ble_follow_model.py)) and on the firmware C code (host build, [c/follow_driver.c](c/follow_driver.c)), plus a randomized comparison; needs `cc`/`gcc` for the C part (skipped otherwise) |
 | `test_ble_follow_host.py` | host side of following: `I conn ...` lines, data channel packets in the pcap (direction flags), CONNECT_IND / LL control parsing, device selection (`bfollow`), `--follow` |
 | `test_ble_session.py` | `B`/`I` line parsing, timestamp unwrap, device table, RSSI filter, control channel framing, extcap output of both interfaces (snapshot of the unchanged `xn297l` options), BLE configuration commands, toolbar handler, end-to-end capture with a fake dongle (pcap file and real control FIFOs) |
+| `test_firmware_source.py` | text checks of `firmware/src/main.c` and the docs (Zephyr code cannot be compiled on the host): version format, `caps=ble,uf2boot`, help text, guards and reset sequence of `bootloader uf2`, `CONFIG_REBOOT` |
+| `test_release_manifest.py` | `tools/release_manifest.py` with synthetic UF2 files and the committed prebuilt image: manifest fields and key order, hashes, flash range from the file, tag check, every rejection (family id, address range, truncation, numbering, ...) |
 
 Run all tests (standard library only, no pyserial needed):
 
