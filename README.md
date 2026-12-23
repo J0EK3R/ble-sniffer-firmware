@@ -410,12 +410,12 @@ Compared with the [nRF Sniffer for Bluetooth LE](https://github.com/J0EK3R/bluet
 
 Same as in [section 3.1](#31-installation), but copy **all** `extcap/*.py` files (the `ble_*.py` modules
 must be in the same folder as `xn297l_sniffer.py`; on Windows also `xn297l_sniffer.bat`) and flash
-the firmware **2.1.0** or newer (`firmware/prebuilt/`, currently 2.2.0). With an older firmware the capture stops with
+the firmware **2.1.0** or newer (`firmware/prebuilt/`, currently 2.2.1). With an older firmware the capture stops with
 the message "does not support the BLE sniffer" (2.0.0 has no connection following: "cannot follow a device").
 
 ### 6.2 Capturing in Wireshark
 
-1. Plug in the dongle, flash the 2.2.0 UF2 once (section 2.1), close every terminal program on the port.
+1. Plug in the dongle, flash the 2.2.1 UF2 once (section 2.1), close every terminal program on the port.
 2. Start Wireshark (restart it after copying the files). The interface list shows **BLE sniffer
    (nRF52840 dongle)** with its own toolbar. If it does not, check *Help - About Wireshark - Folders -
    Extcap path* and try *Capture - Refresh Interfaces*.
