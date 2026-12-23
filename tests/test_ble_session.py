@@ -74,6 +74,12 @@ class LineParsingTests(unittest.TestCase):
         self.assertEqual(info["mode"], "ble")
         self.assertIsNone(ble_session.parse_info_line("OK"))
 
+    def test_info_line_with_caps_list(self):
+        """Firmware 2.2.0 announces caps=ble,uf2boot: old hosts still see the same fields."""
+        info = ble_session.parse_info_line("I version=2.2.0 mode=ble caps=ble,uf2boot")
+        self.assertEqual(info["caps"], "ble,uf2boot")
+        self.assertEqual((info["version"], info["mode"]), ("2.2.0", "ble"))
+
 
 class TimeUnwrapTests(unittest.TestCase):
     def test_monotonic_without_wrap(self):

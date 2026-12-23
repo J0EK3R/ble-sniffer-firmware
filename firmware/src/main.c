@@ -20,6 +20,9 @@
  *   stop                 stop receiving
  *   mode <m>             xn297l (default after boot) | ble; selects the receiver
  *                        backend, stops the receiver
+ *   bootloader uf2       answer OK, then restart into the UF2 bootloader (drive
+ *                        UF2BOOT) for flashing; only while stopped, the argument
+ *                        "uf2" is mandatory; announced by "uf2boot" in caps=
  *
  * BLE mode only (backend "ble", see ble_radio.c; commands are accepted in
  * any mode and stored, they take effect when the BLE receiver is started):
@@ -80,13 +83,16 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/usb/usb_device.h>
+
+#include <hal/nrf_power.h>
 
 #include "ble_radio.h"
 #include "out.h"
 #include "radio.h"
 
-#define FW_VERSION "2.1.0"
+#define FW_VERSION "2.2.0"
 
 /* ------------------------------------------------------------------------ */
 /* Devices                                                                   */
@@ -257,7 +263,7 @@ static void print_info(void)
 	out_str(" rate=");
 	out_str(rate_name(cfg.rate));
 	out_str(running ? " state=running" : " state=stopped");
-	out_str(mode == MODE_BLE ? " mode=ble caps=ble" : " mode=xn297l caps=ble");
+	out_str(mode == MODE_BLE ? " mode=ble caps=ble,uf2boot" : " mode=xn297l caps=ble,uf2boot");
 	if (mode == MODE_BLE) {
 		out_str(" bch=");
 		for (uint8_t i = 0; i < ble_cfg.channel_count; i++) {
@@ -432,6 +438,58 @@ static bool parse_on_off(const char *arg, const char *what, bool *value)
 	return true;
 }
 
+/*
+ * Magic for NRF_POWER->GPREGRET that makes the UF2 bootloader of the dongle
+ * stay in USB mass storage mode (drive UF2BOOT) after the next reset.
+ * Source: Adafruit_nRF52_Bootloader commit 82464f9 (the version the dongle
+ * ships, "UF2 Bootloader 0.2.13-42-g82464f9"), src/main.c:
+ *   #define DFU_MAGIC_UF2_RESET 0x57
+ *   dfu_start = ... || GPREGRET == DFU_MAGIC_UF2_RESET ...; GPREGRET is cleared
+ * by the bootloader, so the next normal reset boots the application again.
+ * Details and open hardware checks: firmware/README.md.
+ */
+#define DFU_MAGIC_UF2_RESET 0x57u
+
+/*
+ * Restart into the UF2 bootloader. Never returns.
+ * Called after the reply "OK" was queued: give it time to leave the ring,
+ * stop the receiver, set the magic and reset. GPREGRET is written here and
+ * nowhere else; the application never reads it.
+ */
+static void enter_uf2_bootloader(void)
+{
+	/* Let the "OK" reach the host (bounded: at most 100 ms) */
+	for (int i = 0; i < 20 && !out_is_empty(); i++) {
+		out_flush();
+		k_msleep(5);
+	}
+	k_msleep(20);                       /* the last USB transfer needs a moment */
+
+	backend_stop();
+	nrf_power_gpregret_set(NRF_POWER, 0, DFU_MAGIC_UF2_RESET);
+	usb_disable();                      /* clean disconnect for the host */
+	k_msleep(50);
+	sys_reboot(SYS_REBOOT_COLD);
+}
+
+/*
+ * "bootloader uf2": the argument is mandatory (a stray "bootloader" must not
+ * restart the dongle) and a running receiver is never interrupted.
+ */
+static void handle_bootloader(const char *arg)
+{
+	if (strcmp(arg, "uf2") != 0) {
+		out_str("E bootloader needs the argument uf2\n");
+		return;
+	}
+	if (running) {
+		out_str("E stop the receiver first\n");
+		return;
+	}
+	out_str("OK\n");
+	enter_uf2_bootloader();
+}
+
 /* Execute one command line. */
 static void handle_command(char *cmd)
 {
@@ -455,7 +513,8 @@ static void handle_command(char *cmd)
 		out_str("I commands: help info start stop sync <hex> len <n> "
 			"ch <list, e.g. 2,26,80 or 0-83> dwell <ms> rate <nrf1m|ble1m|nrf2m> "
 			"mode <xn297l|ble> bch <37,38,39> bdwell <ms> brssi <dBm> badv <on|off> "
-			"bfollow <off|AABBCCDDEEFF[,0|1]> bconn <on|off> brsp <on|off>\n");
+			"bfollow <off|AABBCCDDEEFF[,0|1]> bconn <on|off> brsp <on|off> "
+			"bootloader uf2\n");
 		out_str("OK\n");
 
 	} else if (strcmp(cmd, "info") == 0) {
@@ -649,6 +708,9 @@ static void handle_command(char *cmd)
 			apply_config(MODE_BLE);
 		}
 		out_str("OK\n");
+
+	} else if (strcmp(cmd, "bootloader") == 0) {
+		handle_bootloader(arg);
 
 	} else {
 		out_str("E unknown command (try 'help')\n");

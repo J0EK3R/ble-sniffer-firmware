@@ -34,37 +34,52 @@ west build -b nrf52840_mdk_usb_dongle -p always path/to/ble-sniffer-firmware/fir
 
 ### Toolchain without root rights (Linux, x86_64)
 
-Everything below goes into one folder (`$ZEP`), nothing is installed system-wide. This is the
-setup the firmware was last built with (Python 3.12, `cmake` and `dtc` not needed on the system):
+One script installs everything into one folder, nothing is installed system-wide (Python 3.12 or newer,
+`git`, `curl` and `tar` are needed; `cmake` and `dtc` are not needed on the system). The GitHub workflows
+use the same script:
 
 ```bash
-ZEP=$HOME/zephyr-build && mkdir -p $ZEP && cd $ZEP
-python3 -m venv venv && . venv/bin/activate
-pip install west ninja pyelftools pyyaml packaging pykwalify colorama canopen intelhex 'cmake<4'
-
-# Zephyr v3.7.0 with the three modules this firmware needs (nRF HAL, CMSIS, libc)
-mkdir ws && cd ws && west init --mr v3.7.0
-west update --narrow -o=--depth=1 hal_nordic cmsis picolibc
-pip install -r zephyr/scripts/requirements-base.txt
-
-# Zephyr SDK 0.16.8: minimal package + ARM toolchain + host tools (provides dtc)
-B=https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.16.8
-curl -LO $B/zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
-curl -LO $B/toolchain_linux-x86_64_arm-zephyr-eabi.tar.xz
-tar xf zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
-tar xf toolchain_linux-x86_64_arm-zephyr-eabi.tar.xz -C zephyr-sdk-0.16.8
-sh zephyr-sdk-0.16.8/zephyr-sdk-x86_64-hosttools-standalone-0.9.sh -y -d $PWD/zephyr-sdk-0.16.8/hosttools
-
-# every new shell
-export ZEPHYR_BASE=$ZEP/ws/zephyr ZEPHYR_TOOLCHAIN_VARIANT=zephyr
-export ZEPHYR_SDK_INSTALL_DIR=$ZEP/zephyr-sdk-0.16.8
-export PATH=$ZEP/zephyr-sdk-0.16.8/hosttools/sysroots/x86_64-pokysdk-linux/usr/bin:$PATH
-. $ZEP/venv/bin/activate
-west build -b nrf52840_mdk_usb_dongle -p always -d /tmp/xn297l-build path/to/ble-sniffer-firmware/firmware
+tools/setup-zephyr.sh "$HOME/zephyr-build"      # once (about 1.5 GB: Zephyr v3.7.0, SDK 0.16.8, venv)
+. "$HOME/zephyr-build/env.sh"                   # every new shell
+west build -b nrf52840_mdk_usb_dongle -p always -d build firmware
 ```
 
-For repeated use put `$ZEP` in a persistent location (e.g. `~/tools/zephyr`) and save the "every new shell"
-exports (with `ZEP` derived from the script's own directory) as an `env.sh` there; later builds then only need `. env.sh`.
+The script follows the manual procedure: venv with `west ninja pyelftools pyyaml packaging pykwalify colorama
+canopen intelhex 'cmake<4'`, `west init --mr v3.7.0`, `west update --narrow -o=--depth=1 hal_nordic cmsis
+picolibc`, SDK 0.16.8 minimal package + ARM toolchain + host tools (provides `dtc`).
 
 `cmake` 4.x is too new for Zephyr 3.7 (hence `cmake<4`). The unchanged 1.1.0 sources built with this
 setup are byte-identical to `prebuilt/xn297l_sniffer_nrf52840_mdk_usb_dongle.uf2`, i.e. the build is reproducible.
+
+## Entering the UF2 bootloader from the application
+
+Since 2.2.0 the command `bootloader uf2` (see [../README.md](../README.md#24-serial-protocol)) restarts the dongle into
+its UF2 bootloader. Sequence in `enter_uf2_bootloader()` (`src/main.c`): answer `OK`, wait until the answer has left the
+ring (at most 100 ms), stop the receiver, write `0x57` to `NRF_POWER->GPREGRET`, `usb_disable()`, `sys_reboot()`.
+The command is refused unless the argument is `uf2` and the receiver is stopped. `CONFIG_REBOOT=y` is needed for
+`sys_reboot()`.
+
+### What was confirmed from sources (2026-12-23)
+
+| Fact | Source |
+|---|---|
+| The bootloader the dongle reports (`UF2 Bootloader 0.2.13-42-g82464f9`, Model `nRF52840 MDK USB Dongle`, Board-ID `nRF52840-Dongle-v1`, Feb 3 2020) is built from commit `82464f9f6390724cc6c6e21cd285f8c799cdda6f` of [adafruit/Adafruit_nRF52_Bootloader](https://github.com/adafruit/Adafruit_nRF52_Bootloader) (commit date 2020-02-03; the board folder `src/boards/mdk_nrf52840_dongle` of that commit has the strings above) | `INFO_UF2.TXT` of the dongle ([bluetooth-protocols](https://github.com/J0EK3R/bluetooth-protocols/tree/main/Tools/nrf-sniffer-ble/firmware)), commit page |
+| `#define DFU_MAGIC_UF2_RESET 0x57`; at start-up `dfu_start = ... \|\| NRF_POWER->GPREGRET == DFU_MAGIC_UF2_RESET \|\| ...`, then `if (dfu_start) NRF_POWER->GPREGRET = 0;` (so the magic is not sticky) and `usb_init()` + `bootloader_dfu_start()` run the USB mass storage (UF2) mode | `src/main.c` lines 105, 164-168 of that commit; unchanged in current `master` (`c5c0ae3`, `DFU_MAGIC_UF2_RESET`, `check_dfu_mode()`) and in [makerdiary/uf2-bootloader](https://github.com/makerdiary/uf2-bootloader) (`4d08cbb`, 2020-02-04, same lines) |
+| The application area accepted by the UF2 writer is `0x1000 ... 0xAD000`; blocks need the family id `0xADA52840`, a payload of at most 256 bytes and a 256 byte aligned address; the file name is irrelevant; after the last block (`numWritten >= numBlocks`) the flash is flushed and the bootloader resets into the application | `src/usb/uf2/uf2cfg.h` (`USER_FLASH_START/END`, `UF2_FAMILY_ID`) and `ghostfat.c` of the commit |
+| The bootloader itself sits at `0xE0000` (linker script, `UICR.BOOTLOADERADDR` is checked at start-up) | `src/linker/nrf52840_s140_v6.ld` of the commit |
+| Zephyr does not touch `GPREGRET` on reboot: `sys_arch_reboot()` is `NVIC_SystemReset()` | Zephyr 3.7.0 `arch/arm/core/cortex_m/scb.c` |
+
+Not confirmed from sources (the MBR is closed source): that the Nordic MBR leaves `GPREGRET` untouched on the reset
+path, and that `GPREGRET` survives `NVIC_SystemReset` on the dongle. The nRF52840 product specification documents
+`GPREGRET` as retained over a system reset, and the Adafruit bootloader family relies on exactly this for its own
+applications, but **it was not tested on a real dongle**. The checklist is in [../RELEASING.md](../RELEASING.md).
+If the magic were not honoured the dongle would simply restart into the application (nothing is damaged); the
+fallback would be the double reset RAM magic `DFU_DBL_RESET_MAGIC 0x5A1AD5` at `0x20007F7C` (same source file), which
+the commit also contains.
+
+## Reproducibility
+
+The build is reproducible: for 2.2.0 the same source built with different build directories, different source paths
+and a toolchain freshly installed by `tools/setup-zephyr.sh` into another directory gives byte-identical UF2 files,
+and the committed `prebuilt/*.uf2` is that build. The release workflow fails if its build differs from the
+committed image (`ci.yml` only warns). Not checked: other host operating systems.
