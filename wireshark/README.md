@@ -1,7 +1,8 @@
 # XN297L sniffer – Wireshark dissector
 
 Lua dissector for the frames delivered by the [extcap](../extcap/README.md) (link type `DLT_USER0`).
-Back to the tool: [../README.md](../README.md).
+Back to the tool: [../README.md](../README.md#3-wireshark).
+[ble-sniffer-studio](../README.md#ble-sniffer-studio-recommended) decodes the frames without this plugin.
 
 | File | Content |
 |---|---|

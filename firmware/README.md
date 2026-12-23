@@ -13,6 +13,7 @@ the serial command `mode`:
 
 Both report as text lines over USB CDC.
 Usage, command set, flashing and building: [../README.md](../README.md).
+Host software: [ble-sniffer-studio](../README.md#ble-sniffer-studio-recommended) or [Wireshark](../README.md#3-wireshark).
 
 ## Contents
 

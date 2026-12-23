@@ -9,4 +9,5 @@ Version 2.1.0 (95232 bytes), 2.0.0 (BLE advertising scan only, 86016 bytes) and 
 | `xn297l_sniffer_nrf52840_mdk_usb_dongle.uf2` | UF2 image for the nRF52840 MDK USB Dongle, application at `0x1000` (same start address as the nRF Sniffer for Bluetooth LE) |
 
 To flash: with the dongle plugged in, press the button once (drive **UF2BOOT** appears; with firmware 2.2.0 running the serial command `bootloader uf2` does the same) and copy the `.uf2`
-file onto the drive. Details: [../../README.md](../../README.md).
+file onto the drive. Details: [../../README.md](../../README.md#21-flashing-uf2-bootloader).
+[ble-sniffer-studio](../../README.md#updating-the-firmware) downloads, verifies and flashes a release from its settings page.

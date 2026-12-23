@@ -1,7 +1,8 @@
 # XN297L sniffer – Wireshark extcap
 
 Host software that talks to the sniffer firmware over its USB virtual COM port.
-Installation and options: [../README.md](../README.md).
+Installation and options: [../README.md](../README.md#3-wireshark).
+Without Python and Wireshark: [ble-sniffer-studio](../README.md#ble-sniffer-studio-recommended).
 
 | File | Content |
 |---|---|

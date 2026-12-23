@@ -1,7 +1,7 @@
-# XN297L sniffer (nRF52840 dongle + Wireshark)
+# BLE and XN297L sniffer (nRF52840 dongle)
 
 > Receives XN297L frames (2.4 GHz GFSK, see [XN297L](https://github.com/J0EK3R/bluetooth-protocols/blob/main/Chips/XN297L.md)) with an
-> nRF52840 USB dongle and shows them decoded in Wireshark.
+> nRF52840 USB dongle and shows them decoded in ble-sniffer-studio or Wireshark.
 > Status: **verified on hardware** with a native XN297L transmitter (promiscuous mode, `nrf1m`)
 > and with XN297L frames emulated via BLE advertising (address mode, `ble1m`), see [Status](#status).
 >
@@ -9,8 +9,11 @@
 > with device list in Wireshark, see [section 6](#6-bluetooth-le-sniffer)); firmware 2.1.0 adds
 > **following a selected device and its connection** (CSA #1/#2, connection / channel map updates).
 > Extended advertising and decryption (feature parity with the nRF Sniffer for Bluetooth LE) are
-> planned in further steps. Status of the BLE part: advertising scan tested on hardware (works),
-> connection following implemented and unit tested, **not yet tested on hardware**.
+> planned in further steps. Status of the BLE part: advertising scan and
+> connection following work on hardware (tested with ble-sniffer-studio, see [Status](#status)).
+>
+> **Recommended host software: [ble-sniffer-studio](#ble-sniffer-studio-recommended)** (live view, dissection, recording,
+> MCP, MQTT, firmware update). Wireshark is supported as well, see [section 3](#3-wireshark).
 
 A normal Bluetooth dongle cannot receive XN297L transmissions: its controller only
 reports packets with the BLE access address `0x8E89BED6` and a valid CRC-24.
@@ -41,7 +44,11 @@ descrambling and the CRC check are done on the host.
        v
  PC
  +--------------------------------------+
- | extcap/xn297l_sniffer.py             |
+ | ble-sniffer-studio  (recommended)    |
+ |   live view, dissection, recording,  |
+ |   MCP, MQTT, firmware update         |
+ |                                      |
+ | or extcap/xn297l_sniffer.py          |
  |   -> Wireshark (DLT_USER0)           |
  |   -> wireshark/xn297l.lua            |
  |      descramble, CRC check, decode   |
@@ -51,9 +58,7 @@ descrambling and the CRC check are done on the host.
 ---
 
 > This repository was split out of [bluetooth-protocols](https://github.com/J0EK3R/bluetooth-protocols), which holds the
-> protocol documentation. Live view, MCP and MQTT: [ble-sniffer-studio](https://github.com/J0EK3R/ble-sniffer-studio).
-
-
+> protocol documentation. The host application lives in [ble-sniffer-studio](https://github.com/J0EK3R/ble-sniffer-studio).
 
 | Path | Content |
 |---|---|
@@ -105,7 +110,8 @@ use it as `--sync` to receive the frames reliably. Example: the
 
 ### 2.1 Flashing (UF2 bootloader)
 
-The dongle ships with a UF2 bootloader; no programmer is needed.
+The dongle ships with a UF2 bootloader; no programmer is needed. The steps below are the manual way;
+[ble-sniffer-studio](#updating-the-firmware) can download and flash a release for you.
 
 1. With the dongle plugged in, press the button **once**. The RGB LED turns green and a drive
    **UF2BOOT** appears (tested with UF2 bootloader 0.2.13).
@@ -227,7 +233,68 @@ The XN297L 250 kbps mode is not supported (the nRF52840 has no 250 kbps propriet
 
 ---
 
+## ble-sniffer-studio (recommended)
+
+[ble-sniffer-studio](https://github.com/J0EK3R/ble-sniffer-studio) is the companion application for this firmware and the
+easiest way to use the dongle: no Python, no plugin folders. It runs as a Windows desktop app or as a command line program
+(Windows, Linux) and serves the same user interface to a web browser. Wireshark stays useful for its own dissectors
+and for existing workflows, see [section 3](#3-wireshark).
+
+![Live view of ble-sniffer-studio](https://raw.githubusercontent.com/J0EK3R/ble-sniffer-studio/main/docs/images/live-light.png)
+
+*The pictures in this section show a simulated dongle.*
+
+- **Both radio modes** (Bluetooth LE and XN297L) with live frame table, device list and settings in one window
+- **Dissection** down to ATT / GATT with byte highlighting and a display filter, and a page for the followed connections
+- **Vendor telegrams** of toy remote controls and hubs are decoded ([list](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/vendor-protocols.md))
+- **Recording** as pcapng / pcap, which can be opened in Wireshark
+- **Several dongles** at the same time ([guide](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/multi-dongle.md))
+- **MCP server** for AI assistants ([tools](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/mcp-tools.md)), **MQTT** and [Home Assistant](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/home-assistant.md)
+- **Firmware update** of the dongle ([guide](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/firmware-update.md))
+
+Decoded vendor telegrams:
+
+![Decoded vendor telegrams](https://raw.githubusercontent.com/J0EK3R/ble-sniffer-studio/main/docs/images/vendor-dissection.png)
+
+A followed connection with its GATT attributes:
+
+![Connections page](https://raw.githubusercontent.com/J0EK3R/ble-sniffer-studio/main/docs/images/connections.png)
+
+### Getting started
+
+1. **Windows app:** download the artifact `ble-sniffer-studio-app-win-x64` from the latest successful
+   [ci run on main](https://github.com/J0EK3R/ble-sniffer-studio/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) (GitHub login needed)
+   and follow the [Windows checklist](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/windows-checklist.md).
+   **From source** (.NET 10 SDK), first without a dongle:
+
+   ```bash
+   git clone https://github.com/J0EK3R/ble-sniffer-studio.git
+   cd ble-sniffer-studio
+   dotnet run --project src/BleSnifferStudio.Cli -- --simulate --no-auth    # then open http://127.0.0.1:8780/
+   ```
+
+2. Plug in the dongle with the sniffer firmware ([section 2.1](#21-flashing-uf2-bootloader)). Only one program can use its
+   serial port: close Wireshark captures and terminal programs first.
+3. More: [user interface](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/ui.md), [configuration](https://github.com/J0EK3R/ble-sniffer-studio/blob/main/docs/config.md).
+
+### Updating the firmware
+
+*Settings > Dongles > Firmware* looks for a newer [release](https://github.com/J0EK3R/ble-sniffer-firmware/releases), downloads
+and verifies it and flashes it after a confirmation. From firmware 2.2.0 on the dongle is asked to enter its bootloader
+by command; with older versions the page asks for the button. The current releases are pre-releases and are listed only
+if *Offer pre-releases* is on.
+
+![Confirmation before flashing](https://raw.githubusercontent.com/J0EK3R/ble-sniffer-studio/main/docs/images/firmware-confirm.png)
+
+If the dongle does not come back after flashing, unplug it and plug it in again. In a virtual machine pass the dongle through
+by USB port, not by vendor / product id: the bootloader uses another id than the firmware.
+
+---
+
 ## 3. Wireshark
+
+The alternative to [ble-sniffer-studio](#ble-sniffer-studio-recommended): live capture directly in Wireshark, or on the
+console with the same Python script.
 
 ### 3.1 Installation
 
@@ -389,7 +456,8 @@ correctly by both the Python and the Lua decoder (Lua 5.1 … 5.4).
 
 ## 6. Bluetooth LE sniffer
 
-With firmware 2.0.0 the dongle can sniff Bluetooth LE without swapping the firmware. A second extcap
+With firmware 2.0.0 the dongle can sniff Bluetooth LE without swapping the firmware. This section describes the
+Wireshark side; [ble-sniffer-studio](#ble-sniffer-studio-recommended) uses the same firmware mode. A second extcap
 interface **BLE sniffer (nRF52840 dongle)** (`xn297l_ble`) delivers LE packets with link type
 `LINKTYPE_BLUETOOTH_LE_LL_WITH_PHDR` (256), so Wireshark's built-in Bluetooth LE dissector decodes
 them (no Lua plugin needed). The XN297L interface is unchanged.
@@ -398,11 +466,11 @@ Compared with the [nRF Sniffer for Bluetooth LE](https://github.com/J0EK3R/bluet
 
 | Feature | Status |
 |---|---|
-| Advertising on 37/38/39 (LE 1M), RSSI, CRC flag, bad-CRC packets kept | implemented (not yet tested on hardware) |
+| Advertising on 37/38/39 (LE 1M), RSSI, CRC flag, bad-CRC packets kept | implemented, advertising scan tested on hardware |
 | Advertising hop sequence (toolbar *Adv Hop*), RSSI filter, *Defaults*, status bar | implemented |
 | Device list in the toolbar (name, address, RSSI; most recent 50, stale entries removed after 30 s) | implemented |
 | Option *Only advertising packets* | implemented |
-| Selecting a device to follow in the toolbar, CONNECT_IND, channel map / hop, CSA #1 and #2, window widening, both directions, More Data, connection update and channel map update at their instants, LL_TERMINATE_IND, supervision timeout, scan request / response following | implemented in firmware 2.1.0 (unit tested incl. the C logic, **not yet tested on hardware**) |
+| Selecting a device to follow in the toolbar, CONNECT_IND, channel map / hop, CSA #1 and #2, window widening, both directions, More Data, connection update and channel map update at their instants, LL_TERMINATE_IND, supervision timeout, scan request / response following | implemented in firmware 2.1.0 (unit tested incl. the C logic; following, both kinds of updates and data packets tested on hardware with ble-sniffer-studio, **not yet in Wireshark**) |
 | Extended advertising (AUX chains), 2M and Coded PHY, *Only legacy advertising* | planned |
 | Decryption (Legacy passkey / OOB, LTK) | planned |
 
@@ -484,9 +552,10 @@ The PHY is not representable in the record except for the PHY bits of the flags 
 | Part | Verified |
 |---|---|
 | Firmware build (Zephyr 3.7.0, SDK 0.16.8), UF2 at `0x1000` | ✅ (2.2.0: 48.2 kB flash, 34.9 kB RAM; the build is byte-identical for other build and source directories) |
-| `bootloader uf2` (firmware 2.2.0): GPREGRET magic `0x57` taken from the bootloader sources | host / source checks ✅; **not yet tested on a real dongle** (checklist in [RELEASING.md](RELEASING.md)); releases stay pre-releases until then |
-| BLE sniffer advertising scan (firmware 2.0.0 / 2.1.0, interface `xn297l_ble`) | host side unit tests ✅; hardware test by the user: "looks good" |
-| BLE connection following (firmware 2.1.0): channel selection #1 / #2 (Core Spec sample data), follow logic (C code compiled on the host and compared with a Python model), host side | unit tests ✅; **not yet tested on hardware / in Wireshark** |
+| `bootloader uf2` (firmware 2.2.0): GPREGRET magic `0x57` taken from the bootloader sources | host / source checks ✅; the **command is not yet confirmed on a real dongle** (checklist in [RELEASING.md](RELEASING.md)); releases stay pre-releases until then |
+| Flashing 2.2.0 with ble-sniffer-studio (Windows in a virtual machine, 2026-12-23) | firmware written ✅; the dongle came back only after replugging it, probably because of the USB pass-through by vendor / product id (not proven) |
+| BLE sniffer advertising scan (firmware 2.0.0 / 2.1.0, interface `xn297l_ble`) | host side unit tests ✅; on hardware ✅ (Wireshark and ble-sniffer-studio) |
+| BLE connection following (firmware 2.1.0): channel selection #1 / #2 (Core Spec sample data), follow logic (C code compiled on the host and compared with a Python model), host side | unit tests ✅; on hardware with ble-sniffer-studio ✅ (2026-12-23, two different hubs: connection caught, service discovery, connection parameter and channel map updates, data packets); **not yet tested in Wireshark** |
 | Python decoder, Lua decoder (Lua 5.1 … 5.4) against reference frames | ✅ |
 | extcap discovered by Wireshark 4.2, live capture from a simulated dongle, dissector output | ✅ |
 | Mapping of the sync word to `BASE0`/`PREFIX0` (derived from the BLE access address layout) | ✅ on hardware |
