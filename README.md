@@ -1,6 +1,6 @@
 # XN297L sniffer (nRF52840 dongle + Wireshark)
 
-> Receives XN297L frames (2.4 GHz GFSK, see [XN297L](../../Chips/XN297L.md)) with an
+> Receives XN297L frames (2.4 GHz GFSK, see [XN297L](https://github.com/J0EK3R/bluetooth-protocols/blob/main/Chips/XN297L.md)) with an
 > nRF52840 USB dongle and shows them decoded in Wireshark.
 > Status: **verified on hardware** with a native XN297L transmitter (promiscuous mode, `nrf1m`)
 > and with XN297L frames emulated via BLE advertising (address mode, `ble1m`), see [Status](#status).
@@ -50,7 +50,10 @@ descrambling and the CRC check are done on the host.
 
 ---
 
-## Contents
+> This repository was split out of [bluetooth-protocols](https://github.com/J0EK3R/bluetooth-protocols), which holds the
+> protocol documentation. Live view, MCP and MQTT: [ble-sniffer-studio](https://github.com/J0EK3R/ble-sniffer-studio).
+
+
 
 | Path | Content |
 |---|---|
@@ -82,7 +85,7 @@ switch to address mode.
 
 Example: `TX_ADDR` = `C1 C2 C3 C4 C5` → on air `C5 C4 C3 C2 C1` → scrambled
 `26 75 88 28 44` (= sync word in address mode). This is the address used by the
-[MK4.0](../../MouldKing/MK4.0.md) receivers.
+[MK4.0](https://github.com/J0EK3R/bluetooth-protocols/blob/main/MouldKing/MK4.0.md) receivers.
 
 If the payload length is not given, the decoder tries every length and takes the first
 one with a valid CRC.
@@ -93,7 +96,7 @@ transmitter whose sync word is unknown: with the alternating preamble `AA AA AA`
 as sync word, every GFSK frame at the selected data rate with a long enough preamble is
 captured, and the captured bytes begin with the transmitter's own sync word. Once that is known,
 use it as `--sync` to receive the frames reliably. Example: the
-[CaDA CJV8011 capture plan](../../CaDA/CJV8011-Capture-Plan.md).
+[CaDA CJV8011 capture plan](https://github.com/J0EK3R/bluetooth-protocols/blob/main/CaDA/CJV8011-Capture-Plan.md).
 
 ---
 
@@ -111,7 +114,7 @@ The dongle ships with a UF2 bootloader; no programmer is needed.
    Linux: `/dev/ttyACM0`, macOS: `/dev/cu.usbmodem…`).
 
 > Flashing replaces the current firmware (e.g. nRF Sniffer for Bluetooth LE).
-> A backup of the nRF Sniffer firmware is in [../nrf-sniffer-ble](../nrf-sniffer-ble/README.md);
+> A backup of the nRF Sniffer firmware is in [bluetooth-protocols/Tools/nrf-sniffer-ble](https://github.com/J0EK3R/bluetooth-protocols/blob/main/Tools/nrf-sniffer-ble/README.md);
 > copy it onto the UF2BOOT drive the same way to switch back.
 
 The application is linked to `0x1000` (after the Nordic MBR), which is where the UF2
@@ -133,7 +136,7 @@ v2.7 or later contains a compatible Zephyr).
 
 ```bash
 # inside a west workspace (nRF Connect SDK or plain Zephyr)
-west build -b nrf52840_mdk_usb_dongle -p always path/to/Tools/xn297l-sniffer/firmware
+west build -b nrf52840_mdk_usb_dongle -p always path/to/ble-sniffer-firmware/firmware
 # result: build/zephyr/zephyr.uf2
 ```
 
@@ -290,7 +293,7 @@ Raw mode (sync word `|` captured bytes):
 ```
 
 For planned measurement runs (exact duration, timed cues, one log per run, one ZIP for the analysis) use the
-PowerShell runner described in [Capture workflow – human and AI](../Capture-Workflow.md).
+PowerShell runner described in [Capture workflow – human and AI](https://github.com/J0EK3R/bluetooth-protocols/blob/main/Tools/Capture-Workflow.md).
 
 ### 3.4 Record format (DLT_USER0)
 
@@ -351,8 +354,8 @@ DissectorTable.get("xn297l.address"):add("C1C2C3C4C5", p)
    transmitter every time its hopping sequence passes that channel – a complete, regular capture.
    A list of all channels needs a dwell > 0; because sniffer and transmitter hop independently,
    frames are then caught only at random. Examples:
-   [MK4.0 handset](../../MouldKing/MK4.0-Remote.md#8-capturing-with-the-xn297l-sniffer),
-   [SCM8 handset](../../JieStar/SCM8-Remote.md#8-capturing-with-the-xn297l-sniffer).
+   [MK4.0 handset](https://github.com/J0EK3R/bluetooth-protocols/blob/main/MouldKing/MK4.0-Remote.md#8-capturing-with-the-xn297l-sniffer),
+   [SCM8 handset](https://github.com/J0EK3R/bluetooth-protocols/blob/main/JieStar/SCM8-Remote.md#8-capturing-with-the-xn297l-sniffer).
 
 ---
 
@@ -365,7 +368,7 @@ python tests/test_decoder.py         # decoder tests only
 ```
 
 The reference frames are generated with an independent encoder in the BLE/LSB-first
-formulation (same as in the [MK4.0](../../MouldKing/MK4.0.md) encoder) and must be decoded
+formulation (same as in the [MK4.0](https://github.com/J0EK3R/bluetooth-protocols/blob/main/MouldKing/MK4.0.md) encoder) and must be decoded
 correctly by both the Python and the Lua decoder (Lua 5.1 … 5.4).
 
 ---
@@ -377,7 +380,7 @@ interface **BLE sniffer (nRF52840 dongle)** (`xn297l_ble`) delivers LE packets w
 `LINKTYPE_BLUETOOTH_LE_LL_WITH_PHDR` (256), so Wireshark's built-in Bluetooth LE dissector decodes
 them (no Lua plugin needed). The XN297L interface is unchanged.
 
-Compared with the [nRF Sniffer for Bluetooth LE](../nrf-sniffer-ble/README.md) (feature list of 4.1.x):
+Compared with the [nRF Sniffer for Bluetooth LE](https://github.com/J0EK3R/bluetooth-protocols/blob/main/Tools/nrf-sniffer-ble/README.md) (feature list of 4.1.x):
 
 | Feature | Status |
 |---|---|
@@ -476,12 +479,12 @@ The PHY is not representable in the record except for the PHY bits of the flags 
 | Native XN297L transmitter (original remote control), promiscuous mode, `nrf1m`, channel scan with dwell 50 ms | ✅ found on 2423 MHz, 44 frames with valid CRC at −51 … −83 dBm |
 | Native XN297L transmitter, address mode, `nrf1m`, single channel | ✅ continuous reception (~47 frames/s on one hopping channel); 6 … 10 % of the frames fail the CRC with systematic, recurring bit errors |
 | Extra bytes after the frame (up to 150) | ✅ works; used to search for acknowledgements |
-| Raw mode (console tool 1.1.0, any sync word, no decoding) | unit tests and a simulated dongle ✅; **not yet tested on hardware** (first use: [CaDA CJV8011 capture plan](../../CaDA/CJV8011-Capture-Plan.md)) |
+| Raw mode (console tool 1.1.0, any sync word, no decoding) | unit tests and a simulated dongle ✅; **not yet tested on hardware** (first use: [CaDA CJV8011 capture plan](https://github.com/J0EK3R/bluetooth-protocols/blob/main/CaDA/CJV8011-Capture-Plan.md)) |
 | Promiscuous mode, noise | random 24-bit matches on `71 0F 55` at noise level (≈ −95 … −100 dBm) without valid CRC; weak copies of a strong transmitter also appear on adjacent channels (e.g. 2425 MHz for 2423 MHz) with bit errors |
 
 Test 2026-11-11 (address mode): the captured frames show the Connect telegram
 `AD 7B A7 80 80 80 4F 52` (8 bytes) and Command telegrams `7D 7B A7 … 82` (10 bytes) with
-changing channel nibbles, i.e. exactly the telegrams described in [MK4.0](../../MouldKing/MK4.0.md).
+changing channel nibbles, i.e. exactly the telegrams described in [MK4.0](https://github.com/J0EK3R/bluetooth-protocols/blob/main/MouldKing/MK4.0.md).
 
 Open questions:
 

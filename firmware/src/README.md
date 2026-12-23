@@ -2,7 +2,7 @@
 
 C sources of the sniffer firmware. Back to the firmware: [../README.md](../README.md).
 All byte values are in **on-air order, MSB first**, the same notation as in
-[Chips/XN297L.md](../../../../Chips/XN297L.md).
+[Chips/XN297L.md](https://github.com/J0EK3R/bluetooth-protocols/blob/main/Chips/XN297L.md).
 
 | File | Content |
 |---|---|

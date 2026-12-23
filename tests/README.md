@@ -15,7 +15,7 @@ Unit tests of the XN297L decoder and the BLE host side. Back to the tool: [../RE
 Run all tests (standard library only, no pyserial needed):
 
 ```bash
-cd Tools/xn297l-sniffer/tests && python3 -m unittest          # or: python3 -m unittest discover -s tests
+cd ble-sniffer-firmware/tests && python3 -m unittest          # or: python3 -m unittest discover -s tests
 python tests/test_decoder.py                                    # a single file
 ```
 

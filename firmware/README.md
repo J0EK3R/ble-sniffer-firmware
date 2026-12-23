@@ -28,7 +28,7 @@ Usage, command set, flashing and building: [../README.md](../README.md).
 
 ```bash
 # inside a west workspace (nRF Connect SDK or plain Zephyr), tested with Zephyr v3.7.0 / SDK 0.16.8
-west build -b nrf52840_mdk_usb_dongle -p always path/to/Tools/xn297l-sniffer/firmware
+west build -b nrf52840_mdk_usb_dongle -p always path/to/ble-sniffer-firmware/firmware
 # result: build/zephyr/zephyr.uf2
 ```
 
@@ -60,7 +60,7 @@ export ZEPHYR_BASE=$ZEP/ws/zephyr ZEPHYR_TOOLCHAIN_VARIANT=zephyr
 export ZEPHYR_SDK_INSTALL_DIR=$ZEP/zephyr-sdk-0.16.8
 export PATH=$ZEP/zephyr-sdk-0.16.8/hosttools/sysroots/x86_64-pokysdk-linux/usr/bin:$PATH
 . $ZEP/venv/bin/activate
-west build -b nrf52840_mdk_usb_dongle -p always -d /tmp/xn297l-build path/to/Tools/xn297l-sniffer/firmware
+west build -b nrf52840_mdk_usb_dongle -p always -d /tmp/xn297l-build path/to/ble-sniffer-firmware/firmware
 ```
 
 For repeated use put `$ZEP` in a persistent location (e.g. `~/tools/zephyr`) and save the "every new shell"
