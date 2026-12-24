@@ -57,6 +57,10 @@
  *                        flags (hex, bit0 = CRC ok), connection event counter,
  *                        access address + PDU header + payload + CRC as hex
  *                        (dewhitened, on-air byte order)
+ *   I ... reset=<hex8> gpregret=<hex2>
+ *                        last tokens of "info": NRF_POWER->RESETREAS and GPREGRET as
+ *                        found at start-up (e.g. 00000004 = soft reset, 00000001 = pin
+ *                        reset); gpregret is cleared right after reading it
  *   I drop n=<count>     packets lost because the queue or the USB link was full
  *   I conn new aa=<hex8> crcinit=<hex6> int=<n> lat=<n> to=<n> map=<hex10> hop=<n> chsel=1|2 sca=<n> t=<us>
  *                        a connection is followed (int in 1.25 ms, to in 10 ms units)
@@ -92,7 +96,7 @@
 #include "out.h"
 #include "radio.h"
 
-#define FW_VERSION "2.2.0"
+#define FW_VERSION "2.2.2"
 
 /* ------------------------------------------------------------------------ */
 /* Devices                                                                   */
@@ -105,6 +109,45 @@ static const struct device *const cdc_dev = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_u
 static const struct gpio_dt_spec led_red   = GPIO_DT_SPEC_GET(DT_NODELABEL(led0_red), gpios);
 static const struct gpio_dt_spec led_green = GPIO_DT_SPEC_GET(DT_NODELABEL(led0_green), gpios);
 static const struct gpio_dt_spec led_blue  = GPIO_DT_SPEC_GET(DT_NODELABEL(led0_blue), gpios);
+
+/* ------------------------------------------------------------------------ */
+/* Boot state                                                                */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * NRF_POWER->RESETREAS and ->GPREGRET as found at the start of main(),
+ * reported by "info" (reset=<hex> gpregret=<hex>). They are the only state a
+ * reset leaves behind besides RAM, so they show whether the application was
+ * started by a pin reset (button), a soft reset (the UF2 bootloader after a
+ * flash) or a power-on.
+ */
+static uint32_t boot_resetreas;
+static uint8_t boot_gpregret;
+
+/*
+ * USB bus state seen by the status callback of usb_enable(): set as soon as
+ * the host reset the bus or configured the device, i.e. the dongle is really
+ * visible on the USB bus. Written from the USB thread, read from main().
+ */
+static volatile bool usb_host_seen;
+
+/* Attempts to re-attach USB when no host was seen (see usb_watchdog()) */
+#define USB_REATTACH_MAX 3
+#define USB_HOST_TIMEOUT_MS 3000
+
+/*
+ * Capture the reset state and clear the bootloader handshake.
+ * GPREGRET is cleared so that a stale magic (the magic left by
+ * "bootloader uf2") can never survive into a later boot, whatever the
+ * bootloader does with it. RESETREAS is left alone (the bootloader may
+ * look at it, and it clears itself on write only).
+ */
+static void capture_boot_state(void)
+{
+	boot_resetreas = nrf_power_resetreas_get(NRF_POWER);
+	boot_gpregret = nrf_power_gpregret_get(NRF_POWER, 0);
+	nrf_power_gpregret_set(NRF_POWER, 0, 0);
+}
 
 /* ------------------------------------------------------------------------ */
 /* State                                                                     */
@@ -244,6 +287,17 @@ static const char *rate_name(enum radio_rate r)
 	}
 }
 
+/* Print RESETREAS as 8 upper case hex digits (big endian, like out_hex). */
+static void print_resetreas(void)
+{
+	const uint8_t be[4] = {
+		(uint8_t)(boot_resetreas >> 24), (uint8_t)(boot_resetreas >> 16),
+		(uint8_t)(boot_resetreas >> 8), (uint8_t)boot_resetreas,
+	};
+
+	out_hex(be, sizeof(be));
+}
+
 /* Print the configuration as one "I" line. */
 static void print_info(void)
 {
@@ -288,6 +342,10 @@ static void print_info(void)
 			out_str("off");
 		}
 	}
+	out_str(" reset=");
+	print_resetreas();
+	out_str(" gpregret=");
+	out_hex(&boot_gpregret, 1);
 	out_str("\n");
 }
 
@@ -955,9 +1013,53 @@ static void report_packets(void)
 /* Main                                                                      */
 /* ------------------------------------------------------------------------ */
 
+/* Status callback of the USB stack: remember that a host talks to us. */
+static void usb_status_cb(enum usb_dc_status_code status, const uint8_t *param)
+{
+	ARG_UNUSED(param);
+	if (status == USB_DC_RESET || status == USB_DC_CONNECTED || status == USB_DC_CONFIGURED) {
+		usb_host_seen = true;
+	}
+}
+
+/*
+ * Re-attach USB when the dongle sits on a powered port but no host ever
+ * reset the bus (observed on hardware after a flash with the bootloader that
+ * was entered by command: steady red LED, absent from lsusb, cured by a pin
+ * reset). usb_disable()/usb_enable() makes the driver redo the whole power
+ * handshake (USBDETECTED/USBPWRRDY, pull-up). Bounded to USB_REATTACH_MAX
+ * tries; without VBUS (battery, no host) nothing is done.
+ */
+static void usb_watchdog(void)
+{
+	static int64_t deadline;
+	static int tries;
+
+	if (usb_host_seen || tries >= USB_REATTACH_MAX) {
+		return;
+	}
+	if (deadline == 0) {
+		deadline = k_uptime_get() + USB_HOST_TIMEOUT_MS;
+		return;
+	}
+	if (k_uptime_get() < deadline) {
+		return;
+	}
+	if (nrf_power_usbregstatus_vbusdet_get(NRF_POWER)) {
+		tries++;
+		usb_disable();
+		k_msleep(200);
+		(void)usb_enable(usb_status_cb);
+	}
+	deadline = k_uptime_get() + USB_HOST_TIMEOUT_MS;
+}
+
 int main(void)
 {
 	int64_t last_dtr_check = 0;
+
+	/* Very first: remember why we were reset and drop the bootloader magic */
+	capture_boot_state();
 
 	/* LEDs */
 	gpio_pin_configure_dt(&led_red, GPIO_OUTPUT_INACTIVE);
@@ -976,7 +1078,7 @@ int main(void)
 
 	/* USB CDC ACM */
 	out_init(cdc_dev);
-	if (!device_is_ready(cdc_dev) || usb_enable(NULL) != 0) {
+	if (!device_is_ready(cdc_dev) || usb_enable(usb_status_cb) != 0) {
 		for (;;) {
 			gpio_pin_toggle_dt(&led_red);
 			k_msleep(1000);
@@ -992,6 +1094,9 @@ int main(void)
 			last_dtr_check = k_uptime_get();
 			poll_dtr();
 		}
+
+		/* Recover from a USB stack that never attached to the host */
+		usb_watchdog();
 
 		/* Received packets (drain everything that is available) */
 		report_packets();

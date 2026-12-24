@@ -60,6 +60,29 @@ ring (at most 100 ms), stop the receiver, write `0x57` to `NRF_POWER->GPREGRET`,
 The command is refused unless the argument is `uf2` and the receiver is stopped. `CONFIG_REBOOT=y` is needed for
 `sys_reboot()`.
 
+### Return after a flash (2.2.2, task 182)
+
+Measured on real hardware (UF2 bootloader 0.7.1, 2.2.1): after a flash that started with `bootloader uf2` the dongle
+was absent from USB with a **steady red LED** until the reset button was pressed (then 2.2.1 ran at once); after
+button entry it returned. Steady red is the application's normal "stopped" LED, set right after the GPIO setup in
+`main()`: so the application runs, the bootloader is not involved (no `2886:F00F`), and what is missing is the dongle
+appearing on the USB bus (or, less likely, the unbounded HFXO wait before `usb_enable()`). The sources of the
+bootloader are not part of this repository and the code shows no difference in the application between the two
+paths except `RESETREAS` (soft reset instead of pin reset) and `GPREGRET`; the exact trigger was therefore **not
+proven**. 2.2.2 changes the following, all cheap and independent of the unknown cause:
+
+- `capture_boot_state()` is the first call in `main()`: `RESETREAS` and `GPREGRET` are read into statics and `GPREGRET`
+  is cleared (no stale magic can reach a later boot). `info` ends with `reset=<hex8> gpregret=<hex2>` so the next
+  test shows which reset started the application.
+- `usb_enable()` gets a status callback; `usb_watchdog()` in the main loop waits 3 s for a USB bus reset from the host
+  and, if none came while VBUS is present, does `usb_disable()`, 200 ms, `usb_enable()` (at most 3 times). This repeats
+  the driver's power handshake (USBDETECTED / USBPWRRDY, D+ pull-up) that a reset-button press otherwise provides.
+  Without VBUS nothing happens.
+
+Not changed: the entry sequence (it works; entering the bootloader succeeded every time). Fallbacks if the dongle still
+does not return: bounded HFXO wait with a retry in `radio_hfclk_start()`, entry via the double-reset RAM magic.
+Verification is on real hardware only (checklist in [../RELEASING.md](../RELEASING.md)).
+
 ### What was confirmed from sources (2026-12-23)
 
 | Fact | Source |

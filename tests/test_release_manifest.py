@@ -88,10 +88,24 @@ class ManifestContent(Env):
         self.assertEqual(manifest["board"], "nrf52840_mdk_usb_dongle")
         self.assertEqual(manifest["caps"], ["ble", "uf2boot"])
         self.assertEqual(manifest["bootloader"], {
-            "model": "nRF52840 MDK USB Dongle", "board_id": "nRF52840-Dongle-v1", "min_version": "0.2.13"})
+            "model": "nRF52840 MDK USB Dongle", "board_id": "nRF52840-Dongle-v1", "min_version": "0.2.13",
+            "accepted": [{"model": "Makerdiary nRF52840 MDK USB Dongle", "board_id": "nRF52840-MDK-USB-DONGLE"}]})
         self.assertEqual(manifest["min_studio"], "0.5.2")
         self.assertEqual(manifest["commit"], COMMIT)
         self.assertEqual(manifest["built_with"], {"zephyr": "3.7.0", "sdk": "0.16.8"})
+
+    def test_bootloader_key_order_and_primary_is_0_2_13(self):
+        manifest, _ = self.run_release(make_uf2(contiguous(1)))
+        self.assertEqual(list(manifest["bootloader"]), ["model", "board_id", "min_version", "accepted"])
+        self.assertEqual(manifest["bootloader"]["board_id"], "nRF52840-Dongle-v1")
+
+    def test_accepted_identities_are_complete_and_not_shared(self):
+        manifest, _ = self.run_release(make_uf2(contiguous(1)))
+        for entry in manifest["bootloader"]["accepted"]:
+            self.assertEqual(list(entry), ["model", "board_id"])
+            self.assertTrue(entry["model"] and entry["board_id"])
+        manifest["bootloader"]["accepted"].clear()      # must not change the module constant
+        self.assertEqual(len(rm.BOOTLOADER["accepted"]), 1)
 
     def test_file_ends_with_newline_and_uses_two_space_indent(self):
         _, out = self.run_release(make_uf2(contiguous(1)))

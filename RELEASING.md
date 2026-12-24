@@ -48,7 +48,8 @@ SHA-256 in the manifest.
   "version": "2.2.0",
   "tag": "v2.2.0",
   "board": "nrf52840_mdk_usb_dongle",
-  "bootloader": { "model": "nRF52840 MDK USB Dongle", "board_id": "nRF52840-Dongle-v1", "min_version": "0.2.13" },
+  "bootloader": { "model": "nRF52840 MDK USB Dongle", "board_id": "nRF52840-Dongle-v1", "min_version": "0.2.13",
+                  "accepted": [ { "model": "Makerdiary nRF52840 MDK USB Dongle", "board_id": "nRF52840-MDK-USB-DONGLE" } ] },
   "caps": ["ble", "uf2boot"],
   "uf2": {
     "file": "ble-sniffer-firmware-2.2.0-nrf52840_mdk_usb_dongle.uf2",
@@ -70,7 +71,7 @@ SHA-256 in the manifest.
 | `schema` | integer; a reader rejects a value larger than it knows |
 | `version`, `tag` | `X.Y.Z` = `FW_VERSION` in `main.c`; `tag` = `v` + version |
 | `board` | Zephyr board name |
-| `bootloader` | values the drive's `INFO_UF2.TXT` shows in `Model:` and `Board-ID:`; `min_version` = lowest tested UF2 bootloader |
+| `bootloader` | values the drive's `INFO_UF2.TXT` shows in `Model:` and `Board-ID:`; `min_version` = lowest tested UF2 bootloader. `model`/`board_id` are the primary identity (bootloader 0.2.13); `accepted` (optional, since 2.2.2) lists further identities (bootloader 0.7.1 `Makerdiary nRF52840 MDK USB Dongle` / `nRF52840-MDK-USB-DONGLE`); the studio accepts primary + `accepted`, compared exactly. Readers that do not know `accepted` ignore it |
 | `caps` | capability tokens of the firmware as in `info` (`caps=ble,uf2boot`) |
 | `uf2.file` | plain file name without path, sibling asset of the release |
 | `uf2.size`, `sha256` | size in bytes (`512 * blocks`) and SHA-256 of the whole file |
