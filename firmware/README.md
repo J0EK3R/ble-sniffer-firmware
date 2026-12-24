@@ -121,12 +121,51 @@ is queued before it). Bounded to 6 attempts 150 ms apart; every third attempt al
 `usb_enable()`. Without VBUS (battery) or while the regulator is not ready nothing is done; after a normal start the
 driver reports `USB_DC_CONNECTED` within a few ms and the guard never fires (`kicks=0`).
 
+**Measured cause (2.2.4 on hardware, 2026-12-24).** After a command-entered flash, `info` after the reset button read
+`prev_stage=02 prev_reset=00000004 usbreg=01 kicks=0`: the hung run stopped after stage 2 (LED GPIOs configured) and
+before stage 3 (HFXO running). **The hang is the start of the HF crystal in `main()`, not USB** (`kicks=0` and
+`usbreg=01` only say that the USB code was never reached). The USB "power ready" analysis above is therefore not the
+cause of the symptom; the 2.2.4 guard stays as a harmless safeguard.
+
+What the bootloader leaves (`usb_teardown()` stops the HFCLK, `board_teardown()` stops the LFCLK, no reset, see the
+table above) does not by itself explain the hang; the Zephyr 3.7 clock driver (`clock_control_nrf.c` on top of
+`nrfx_clock`) completes a request only from the `HFCLKSTARTED` event interrupt and clears that event itself, so a
+raw `TASKS_HFCLKSTART` plus a spin on the event would race with it; the application already used the driver's onoff
+manager (`z_nrf_clock_control_get_onoff(CLOCK_CONTROL_NRF_SUBSYS_HF)`) but waited for it **without a bound**. Which of
+the possible states (oscillator left running so that no new `STARTED` event is raised, stale event, `POWER_CLOCK`
+interrupt not delivered) is the real one cannot be decided from the sources; 2.2.5 handles all of them and records
+which one it met (`hf=`).
+
+**Fix (2.2.5).** `radio_hfclk_start()` is bounded everywhere:
+
+1. at entry the oscillator is stopped if it runs and a stale `HFCLKSTARTED` event is cleared (`HFCLKSTOP`, waits at
+   most 5 ms for `HFCLKSTAT.STATE` to drop), so that the driver's own start always produces a fresh event;
+2. the request goes through the Zephyr onoff manager and is awaited for at most 300 ms (poll with `k_msleep(1)`);
+3. on a timeout with the crystal running (`HFCLKSTAT.STATE`) the `POWER_CLOCK` interrupt is enabled and set pending
+   once (the driver then sees the event and completes the request, outcome `1`); otherwise the request is cancelled
+   (`onoff_cancel_or_release`) and the whole ladder runs a second time (outcome `2`);
+4. after two failed attempts (outcome `3`) `main()` blinks red for 4 s and calls `sys_reboot()`. The same applies if
+   `usb_enable()` fails. There is no endless loop in the start-up path any more; the RADIO "disabled" wait is bounded
+   too (200000 iterations).
+
+`hf=<hex4>` / `prev_hf=<hex4>` report the record of this and of the previous run (low 16 bits of the `__noinit` word
+`hf_diag_word`): nibble 3 outcome (`0` ok, `1` ok after the interrupt kick, `2` ok after a retry, `3` failed, `F` the
+start never finished - what a hang leaves behind), bits 11..10 attempts, bits 9..0 flags (`001` oscillator running,
+`002` source is the crystal, `004` `STARTED` event set, `008` `STARTED` interrupt enabled in `CLOCK`, `010` / `020`
+`POWER_CLOCK` enabled / pending in the NVIC, `040` start task triggered, `080` oscillator was already running at entry,
+`100` event was already set at entry, `200` USB power events enabled in `POWER`). After a flash that still misbehaves,
+`prev_hf` and `hf` show which state the bootloader left behind.
+
+**Test of 2.2.5 on hardware: open.** Expected after a flash: the dongle returns by itself; `info` shows
+`hf=0xxx` (or `1xxx` / `2xxx`) and `prev_hf` of the previous run.
+
 **Diagnostics.** The boot stage breadcrumb moved from `GPREGRET2` to two `__noinit` RAM words (`boot_diag_word`,
 `boot_diag_reset`; layout and stages in `src/boot_guard.h`). RAM is kept over every reset except a power-on, including
 the pin reset used to recover (the bootloader itself relies on that for its double-reset magic at `0x20007F7C`), and
 the bootloader never writes below `0x20007F7C` (table above). The words are only used if the linker placed them below
 that address (`diag_usable()`; they are at `0x20005E00` in the 2.2.4 build). `info` ends with
-`reset=<hex8> gpregret=<hex2> prev_stage=<hex2> prev_reset=<hex8> usbreg=<hex2> kicks=<n>`:
+`reset=<hex8> gpregret=<hex2> prev_stage=<hex2> prev_reset=<hex8> usbreg=<hex2> kicks=<n> hf=<hex4> prev_hf=<hex4>`
+(`hf` / `prev_hf` since 2.2.5, see below):
 
 | `prev_stage` | meaning |
 |---|---|

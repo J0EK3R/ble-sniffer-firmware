@@ -52,8 +52,14 @@ struct radio_packet {
 	uint8_t data[RADIO_LEN_MAX];    /* captured bytes, on-air order, MSB first */
 };
 
-/* Start the high-frequency crystal oscillator (required by the RADIO). */
-int radio_hfclk_start(void);
+/*
+ * Start the high-frequency crystal oscillator (required by the RADIO).
+ * Bounded (never waits forever); returns 0 or a negative errno. *diag
+ * receives the HF start record (boot_guard.h, hf_diag_pack()) and is updated
+ * during the call, so that a caller that keeps it in RAM can report it even
+ * after a hang.
+ */
+int radio_hfclk_start(uint32_t *diag);
 
 /* Apply a configuration and start receiving on the first channel. */
 void radio_start(const struct radio_config *cfg);

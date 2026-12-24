@@ -42,7 +42,17 @@
 #include <zephyr/drivers/clock_control/nrf_clock_control.h>
 #include <soc.h>    /* NRF_RADIO and register bit definitions (nrfx MDK) */
 
+#include "boot_guard.h"
 #include "radio.h"
+
+/* HFXO start limits (see radio_hfclk_start()) */
+#define HFCLK_ATTEMPTS 2          /* request attempts before giving up           */
+#define HFCLK_STOP_WAIT_MS 5      /* wait for a stale oscillator to stop         */
+#define HFCLK_REQUEST_WAIT_MS 300 /* wait for the driver to report the crystal   */
+#define HFCLK_KICK_WAIT_MS 20     /* wait after kicking the POWER_CLOCK ISR      */
+
+/* Bound of the RADIO "disabled" wait: iterations, far above the few us it takes */
+#define RADIO_DISABLE_SPIN_MAX 200000u
 
 /* Active configuration (copied in radio_start()) */
 static struct radio_config active_cfg;
@@ -76,8 +86,8 @@ static void radio_disable_and_wait(void)
 	NRF_RADIO->SHORTS = 0;
 	NRF_RADIO->EVENTS_DISABLED = 0;
 	NRF_RADIO->TASKS_DISABLE = 1;
-	while (NRF_RADIO->EVENTS_DISABLED == 0) {
-		/* busy wait, takes only a few microseconds */
+	/* busy wait, takes only a few microseconds; bounded so it can never hang */
+	for (uint32_t i = 0; NRF_RADIO->EVENTS_DISABLED == 0 && i < RADIO_DISABLE_SPIN_MAX; i++) {
 	}
 	NRF_RADIO->EVENTS_DISABLED = 0;
 }
@@ -137,34 +147,141 @@ static void start_rx_on_current_channel(void)
 /* Public API                                                                */
 /* ------------------------------------------------------------------------ */
 
-int radio_hfclk_start(void)
+/*
+ * Snapshot of the CLOCK / POWER_CLOCK interrupt state as HF_FLAG_* bits
+ * (boot_guard.h). `pre` carries the HF_FLAG_PRE_* bits recorded at entry.
+ */
+static uint16_t hfclk_snapshot(uint16_t pre)
+{
+	uint32_t stat = NRF_CLOCK->HFCLKSTAT;
+	uint16_t f = pre;
+
+	if (stat & CLOCK_HFCLKSTAT_STATE_Msk) {
+		f |= HF_FLAG_RUNNING;
+	}
+	if (stat & CLOCK_HFCLKSTAT_SRC_Msk) {
+		f |= HF_FLAG_XTAL;
+	}
+	if (NRF_CLOCK->EVENTS_HFCLKSTARTED) {
+		f |= HF_FLAG_EVENT;
+	}
+	if (NRF_CLOCK->INTENSET & CLOCK_INTENSET_HFCLKSTARTED_Msk) {
+		f |= HF_FLAG_INTEN;
+	}
+	if (NRF_CLOCK->HFCLKRUN & CLOCK_HFCLKRUN_STATUS_Msk) {
+		f |= HF_FLAG_START_TASK;
+	}
+	if (NVIC_GetEnableIRQ(POWER_CLOCK_IRQn)) {
+		f |= HF_FLAG_NVIC_ON;
+	}
+	if (NVIC_GetPendingIRQ(POWER_CLOCK_IRQn)) {
+		f |= HF_FLAG_NVIC_PEND;
+	}
+	if (NRF_POWER->INTENSET & (POWER_INTENSET_USBDETECTED_Msk | POWER_INTENSET_USBPWRRDY_Msk)) {
+		f |= HF_FLAG_USB_PWR;
+	}
+	return f;
+}
+
+/*
+ * Bring the oscillator into a known "stopped, no stale event" state before the
+ * Zephyr driver is asked to start it. The Zephyr driver only reacts to the
+ * HFCLKSTARTED event of its own start; an oscillator the previous program
+ * (the UF2 bootloader, which jumps here without a reset) left running or
+ * half stopped must not be able to swallow that event. Bounded: at most
+ * HFCLK_STOP_WAIT_MS.
+ */
+static void hfclk_force_stopped(void)
+{
+	NRF_CLOCK->TASKS_HFCLKSTOP = 1;
+	for (int i = 0; i < HFCLK_STOP_WAIT_MS; i++) {
+		if (!(NRF_CLOCK->HFCLKSTAT & CLOCK_HFCLKSTAT_STATE_Msk)) {
+			break;
+		}
+		k_msleep(1);
+	}
+	NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
+}
+
+/*
+ * One bounded request of the HF crystal through the Zephyr clock control
+ * driver. Returns 0 when the driver reported the crystal running, -ETIMEDOUT
+ * if it did not within HFCLK_REQUEST_WAIT_MS, or the driver's error.
+ * `cli` is static because a late completion after a timeout still writes to it.
+ */
+static int hfclk_request_bounded(struct onoff_manager *mgr, struct onoff_client *cli)
+{
+	int res = 0;
+	int err;
+
+	sys_notify_init_spinwait(&cli->notify);
+	err = onoff_request(mgr, cli);
+	if (err < 0) {
+		return err;
+	}
+	for (int i = 0; i < HFCLK_REQUEST_WAIT_MS; i++) {
+		err = sys_notify_fetch_result(&cli->notify, &res);
+		if (err != -EAGAIN) {
+			return (err < 0) ? err : res;
+		}
+		k_msleep(1);
+	}
+	return -ETIMEDOUT;
+}
+
+int radio_hfclk_start(uint32_t *diag)
 {
 	/*
 	 * The RADIO needs the external 32 MHz crystal (HFXO). Request it through
-	 * the Zephyr clock control driver so it stays on together with USB.
+	 * the Zephyr clock control driver so it stays on together with USB. Since
+	 * 2.2.5 every wait is bounded (task 182: after a bootloader jump the
+	 * unbounded wait never finished) and the state is recorded in *diag.
+	 *
+	 * Ladder per attempt: stop a stale oscillator, request, wait. On a
+	 * timeout: if the crystal runs but the driver heard nothing, kick the
+	 * POWER_CLOCK interrupt once; else cancel the request and try again.
 	 */
-	struct onoff_manager *mgr =
-		z_nrf_clock_control_get_onoff(CLOCK_CONTROL_NRF_SUBSYS_HF);
-	struct onoff_client cli;
-	int res = 0;
-	int err;
+	static struct onoff_client cli;
+	struct onoff_manager *mgr = z_nrf_clock_control_get_onoff(CLOCK_CONTROL_NRF_SUBSYS_HF);
+	uint16_t pre = 0;
+	int err = -ETIMEDOUT;
 
 	if (mgr == NULL) {
 		return -ENXIO;
 	}
-
-	sys_notify_init_spinwait(&cli.notify);
-	err = onoff_request(mgr, &cli);
-	if (err < 0) {
-		return err;
+	if (NRF_CLOCK->HFCLKSTAT & CLOCK_HFCLKSTAT_STATE_Msk) {
+		pre |= HF_FLAG_PRE_RUNNING;
 	}
+	if (NRF_CLOCK->EVENTS_HFCLKSTARTED) {
+		pre |= HF_FLAG_PRE_EVENT;
+	}
+	/* A run that never leaves this function leaves this record behind */
+	*diag = hf_diag_pack(HF_OUTCOME_PENDING, 0, hfclk_snapshot(pre));
 
-	/* Wait until the crystal is running */
-	do {
-		err = sys_notify_fetch_result(&cli.notify, &res);
-	} while (err == -EAGAIN);
+	for (uint8_t attempt = 1; attempt <= HFCLK_ATTEMPTS; attempt++) {
+		hfclk_force_stopped();
+		err = hfclk_request_bounded(mgr, &cli);
+		if (err == 0) {
+			*diag = hf_diag_pack(attempt == 1 ? HF_OUTCOME_OK : HF_OUTCOME_RETRY, attempt,
+					     hfclk_snapshot(pre));
+			return 0;
+		}
+		*diag = hf_diag_pack(HF_OUTCOME_PENDING, attempt, hfclk_snapshot(pre));
 
-	return (err < 0) ? err : res;
+		if (err == -ETIMEDOUT && (NRF_CLOCK->HFCLKSTAT & CLOCK_HFCLKSTAT_STATE_Msk)) {
+			/* Running, but the driver was not told: make the ISR look again */
+			irq_enable(POWER_CLOCK_IRQn);
+			NVIC_SetPendingIRQ(POWER_CLOCK_IRQn);
+			k_msleep(HFCLK_KICK_WAIT_MS);
+			if (sys_notify_fetch_result(&cli.notify, &(int){0}) == 0) {
+				*diag = hf_diag_pack(HF_OUTCOME_ISR_KICK, attempt, hfclk_snapshot(pre));
+				return 0;
+			}
+		}
+		(void)onoff_cancel_or_release(mgr, &cli);
+	}
+	*diag = hf_diag_pack(HF_OUTCOME_FAILED, HFCLK_ATTEMPTS, hfclk_snapshot(pre));
+	return err;
 }
 
 void radio_start(const struct radio_config *cfg)
