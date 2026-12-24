@@ -273,6 +273,8 @@ int radio_hfclk_start(uint32_t *diag)
 			irq_enable(POWER_CLOCK_IRQn);
 			NVIC_SetPendingIRQ(POWER_CLOCK_IRQn);
 			k_msleep(HFCLK_KICK_WAIT_MS);
+			/* The result value is not needed, only whether the request completed (return 0);
+			 * the compound literal is a throw-away target for the out parameter. */
 			if (sys_notify_fetch_result(&cli.notify, &(int){0}) == 0) {
 				*diag = hf_diag_pack(HF_OUTCOME_ISR_KICK, attempt, hfclk_snapshot(pre));
 				return 0;

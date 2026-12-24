@@ -367,7 +367,6 @@ static void print_hex32(uint32_t value)
 	out_hex(be, sizeof(be));
 }
 
-/* Print the configuration as one "I" line. */
 /*
  * Print an HF start record as 4 hex digits: outcome nibble, attempts and flag
  * bits as laid out in boot_guard.h (the low 16 bits of the word); 0000 if the
@@ -388,6 +387,7 @@ static void print_hf_diag(uint32_t word)
 	out_hex(bytes, 2);
 }
 
+/* Print the configuration as one "I" line. */
 static void print_info(void)
 {
 	out_str("I version=" FW_VERSION " sync=");

@@ -62,12 +62,15 @@ The command is refused unless the argument is `uf2` and the receiver is stopped.
 
 ### Return after a flash (task 182)
 
-**Symptom** (UF2 bootloader 0.7.1, firmware 2.2.1 to 2.2.3, measured on real hardware 2026-12-24): after a flash the
+Summary: with 2.2.5 the dongle returns by itself after a flash (about 6 s), but through the bounded fallback reboot; the
+root cause of the failed first HF start after the bootloader jump is not understood (see "Test of 2.2.5" below).
+
+**Symptom** (UF2 bootloader 0.7.1, firmware 2.2.1 to 2.2.4, measured on real hardware 2026-12-24): after a flash the
 dongle stays off the USB bus (no `lsusb` entry, no `2886:F00F`) with a **steady red LED** (the application's
 "stopped" LED, so the application runs) until the reset button is pressed; then the new image runs at once. It
 happens after entry by `bootloader uf2` and after entry by double press alike; only the first flash over the Nordic
 connectivity firmware (SoftDevice present) returned by itself. 2.2.2 (USB re-attach after 3 s) and 2.2.3 (soft reset
-at start, stage bytes in `GPREGRET2`) did not help.
+at start, stage bytes in `GPREGRET2`) did not help; 2.2.4 (USB power-ready guard) hung as well.
 
 **Which sources.** The 0.7.1 bootloader of the dongle is a binary only: [makerdiary/nrf52840-mdk-usb-dongle](https://github.com/makerdiary/nrf52840-mdk-usb-dongle)
 `firmware/uf2_bootloader/0.7.1/` (`...-0.7.1-nosd.hex`; its strings: `UF2 Bootloader 0.7.1 lib/nrfx (v2.0.0)
@@ -156,14 +159,37 @@ start never finished - what a hang leaves behind), bits 11..10 attempts, bits 9.
 `100` event was already set at entry, `200` USB power events enabled in `POWER`). After a flash that still misbehaves,
 `prev_hf` and `hf` show which state the bootloader left behind.
 
-**Test of 2.2.5 on hardware: open.** Expected after a flash: the dongle returns by itself; `info` shows
-`hf=0xxx` (or `1xxx` / `2xxx`) and `prev_hf` of the previous run.
+**Test of 2.2.5 on hardware (2026-12-24).**
+
+Proven:
+- A flash entered by `bootloader uf2` and finished by copying 2.2.5 came back by itself after about 6 s, no button and
+  no replug, 3 of 3 times. `info` each time: `reset=00000004 ... hf=04D3 prev_hf=3891`.
+- A flash through the studio (0.8.1, "Use a local .uf2 file", 2.2.5) ran end to end: the dongle reported firmware
+  2.2.5 about 22 s after the start.
+- The return works through the **bounded fallback reboot**: the first start after the bootloader jump still fails the
+  HF start (outcome `3`, see below), the red 4 s blink ends in `sys_reboot()` and the second start is clean (`hf` outcome
+  `0`). The return therefore currently **relies on this fallback**, not on a repaired first start.
+
+Not understood: why the first HF start after the bootloader jump fails. `prev_hf=3891` decodes (layout above) as
+outcome `3` (failed), attempts `2`, flags `091` = `001` oscillator running + `010` `POWER_CLOCK` enabled in the NVIC +
+`080` oscillator was already running at entry. Not set: `002` (the running source is the internal RC oscillator, not the
+crystal), `004` (no `STARTED` event), `008` (`STARTED` interrupt not enabled in `CLOCK`), `040` (no start task
+triggered), `020` (nothing pending), `100`, `200`. So in both attempts the driver's request never got the crystal to
+start and never raised a `STARTED` event, although the stop at entry and the interrupt kick ran. Whether the driver
+never issued the start, or the crystal itself does not start in that state, is open; the record cannot tell.
+
+Not repeated: entry by double press of the button with 2.2.5 (the hang is in the application start after the
+bootloader jump, which is the same for both entries, but it was not measured).
+
+Known limitation: a permanent HFXO (or `usb_enable()`) fault gives an endless cycle of a 4 s red blink and a reboot.
+It is visible, harmless (no flash is written, so no wear) and no single boot waits forever; the bootloader entry
+(double press) still works to flash another image.
 
 **Diagnostics.** The boot stage breadcrumb moved from `GPREGRET2` to two `__noinit` RAM words (`boot_diag_word`,
 `boot_diag_reset`; layout and stages in `src/boot_guard.h`). RAM is kept over every reset except a power-on, including
 the pin reset used to recover (the bootloader itself relies on that for its double-reset magic at `0x20007F7C`), and
 the bootloader never writes below `0x20007F7C` (table above). The words are only used if the linker placed them below
-that address (`diag_usable()`; they are at `0x20005E00` in the 2.2.4 build). `info` ends with
+that address (`diag_usable()`; they are at `0x20005E00` in the 2.2.5 build: `hf_diag_word` `0x20005E00`, `boot_diag_reset` `0x20005E04`, `boot_diag_word` `0x20005E08`). `info` ends with
 `reset=<hex8> gpregret=<hex2> prev_stage=<hex2> prev_reset=<hex8> usbreg=<hex2> kicks=<n> hf=<hex4> prev_hf=<hex4>`
 (`hf` / `prev_hf` since 2.2.5, see below):
 
