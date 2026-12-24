@@ -70,9 +70,10 @@ class BootloaderCommand(unittest.TestCase):
         self.assertIn("#define DFU_MAGIC_UF2_RESET 0x57u", MAIN)
         self.assertEqual(len(re.findall(r"0x57", MAIN)), 2)   # the define and its comment
         uses = [m.start() for m in re.finditer(r"nrf_power_gpregret_set", MAIN)]
-        self.assertEqual(len(uses), 2)    # the magic in the entry sequence, the clear (0) at boot
+        self.assertEqual(len(uses), 4)    # the magic in the entry sequence, the clear (0) at boot, 2x GPREGRET2 stage byte
         self.assertIn("nrf_power_gpregret_set", function_body("enter_uf2_bootloader"))
-        self.assertIn("nrf_power_gpregret_set(NRF_POWER, 0, 0)", function_body("capture_boot_state"))
+        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        self.assertIn("nrf_power_gpregret_set(NRF_POWER, 0, 0)", body)
 
     def test_reset_sequence(self):
         body = function_body("enter_uf2_bootloader")
@@ -83,8 +84,10 @@ class BootloaderCommand(unittest.TestCase):
 
     def test_gpregret_read_only_for_the_boot_diagnostic(self):
         # read once in capture_boot_state() (reported by info), never used for decisions
-        self.assertEqual(MAIN.count("nrf_power_gpregret_get"), 1)
-        self.assertIn("nrf_power_gpregret_get", function_body("capture_boot_state"))
+        # read once for GPREGRET (info), GPREGRET2 stage reads are separate (index 1)
+        self.assertEqual(len(re.findall(r"nrf_power_gpregret_get\(NRF_POWER, 0\)", MAIN)), 1)
+        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        self.assertIn("nrf_power_gpregret_get(NRF_POWER, 0)", body)
 
     def test_reboot_enabled(self):
         self.assertRegex(read("firmware", "prj.conf"), r"(?m)^CONFIG_REBOOT=y$")
@@ -107,14 +110,14 @@ class BootState(unittest.TestCase):
 
     def test_capture_is_first_in_main(self):
         body = re.search(r"^int main\(void\)\n\{.*?^}", MAIN, re.M | re.S).group(0)
-        self.assertLess(body.index("capture_boot_state();"), body.index("gpio_pin_configure_dt"))
-        self.assertLess(body.index("capture_boot_state();"), body.index("radio_hfclk_start"))
+        self.assertLess(body.index("capture_boot_state()"), body.index("gpio_pin_configure_dt"))
+        self.assertLess(body.index("capture_boot_state()"), body.index("radio_hfclk_start"))
 
-    def test_capture_clears_gpregret_but_not_resetreas(self):
-        body = function_body("capture_boot_state")
+    def test_capture_clears_gpregret_and_resetreas(self):
+        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
         self.assertIn("nrf_power_resetreas_get", body)
         self.assertIn("nrf_power_gpregret_set(NRF_POWER, 0, 0)", body)
-        self.assertNotIn("resetreas_clear", body)
+        self.assertIn("nrf_power_resetreas_clear", body)
 
     def test_info_reports_reset_and_gpregret(self):
         body = function_body("print_info")

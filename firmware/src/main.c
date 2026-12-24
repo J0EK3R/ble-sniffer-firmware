@@ -61,6 +61,10 @@
  *                        last tokens of "info": NRF_POWER->RESETREAS and GPREGRET as
  *                        found at start-up (e.g. 00000004 = soft reset, 00000001 = pin
  *                        reset); gpregret is cleared right after reading it
+ *   I ... prev_stage=<hex2> prev_reset=<hex8>      (since 2.2.3, after gpregret=)
+ *                        boot stage byte (GPREGRET2, see boot_guard.h; bit7 = the one-shot
+ *                        self-reset was done) the previous run left, and the RESETREAS
+ *                        that ended it
  *   I drop n=<count>     packets lost because the queue or the USB link was full
  *   I conn new aa=<hex8> crcinit=<hex6> int=<n> lat=<n> to=<n> map=<hex10> hop=<n> chsel=1|2 sca=<n> t=<us>
  *                        a connection is followed (int in 1.25 ms, to in 10 ms units)
@@ -93,10 +97,11 @@
 #include <hal/nrf_power.h>
 
 #include "ble_radio.h"
+#include "boot_guard.h"
 #include "out.h"
 #include "radio.h"
 
-#define FW_VERSION "2.2.2"
+#define FW_VERSION "2.2.3"
 
 /* ------------------------------------------------------------------------ */
 /* Devices                                                                   */
@@ -135,18 +140,51 @@ static volatile bool usb_host_seen;
 #define USB_REATTACH_MAX 3
 #define USB_HOST_TIMEOUT_MS 3000
 
+/* Stage byte and reset cause of the previous run, reported by "info" */
+static uint8_t boot_prev_stage;
+static uint32_t boot_prev_reset;
+
+/* Write the whole stage byte (GPREGRET2) */
+static void stage_set(uint8_t value)
+{
+	nrf_power_gpregret_set(NRF_POWER, 1, value);
+}
+
+/* Advance the stage byte to `stage` (never backwards) */
+static void stage_advance(uint8_t stage)
+{
+	nrf_power_gpregret_set(NRF_POWER, 1,
+		boot_stage_advance(nrf_power_gpregret_get(NRF_POWER, 1), stage));
+}
+
 /*
  * Capture the reset state and clear the bootloader handshake.
  * GPREGRET is cleared so that a stale magic (the magic left by
  * "bootloader uf2") can never survive into a later boot, whatever the
- * bootloader does with it. RESETREAS is left alone (the bootloader may
- * look at it, and it clears itself on write only).
+ * bootloader does with it. RESETREAS is read, then cleared (write 1) so that
+ * the next boot sees only the reset that happened after this one. The stage
+ * byte of the previous run is saved before it is overwritten.
+ *
+ * Returns true if the one-shot self-reset has to be done now (see
+ * boot_needs_self_reset()); the caller resets before anything else is touched.
  */
-static void capture_boot_state(void)
+static bool capture_boot_state(void)
 {
+	const uint8_t reg = nrf_power_gpregret_get(NRF_POWER, 1);
+
 	boot_resetreas = nrf_power_resetreas_get(NRF_POWER);
 	boot_gpregret = nrf_power_gpregret_get(NRF_POWER, 0);
+	boot_prev_stage = reg;
+	boot_prev_reset = boot_resetreas;
 	nrf_power_gpregret_set(NRF_POWER, 0, 0);
+	nrf_power_resetreas_clear(NRF_POWER, 0xFFFFFFFFu);
+
+	if (boot_needs_self_reset(boot_resetreas, reg)) {
+		return true;
+	}
+	/* Normal boot (this also clears the marker of a finished self-reset) */
+	stage_set(BOOT_STAGE_MAIN_START);
+	return false;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -287,12 +325,12 @@ static const char *rate_name(enum radio_rate r)
 	}
 }
 
-/* Print RESETREAS as 8 upper case hex digits (big endian, like out_hex). */
-static void print_resetreas(void)
+/* Print a 32 bit value as 8 upper case hex digits (big endian, like out_hex). */
+static void print_hex32(uint32_t value)
 {
 	const uint8_t be[4] = {
-		(uint8_t)(boot_resetreas >> 24), (uint8_t)(boot_resetreas >> 16),
-		(uint8_t)(boot_resetreas >> 8), (uint8_t)boot_resetreas,
+		(uint8_t)(value >> 24), (uint8_t)(value >> 16),
+		(uint8_t)(value >> 8), (uint8_t)value,
 	};
 
 	out_hex(be, sizeof(be));
@@ -343,9 +381,13 @@ static void print_info(void)
 		}
 	}
 	out_str(" reset=");
-	print_resetreas();
+	print_hex32(boot_resetreas);
 	out_str(" gpregret=");
 	out_hex(&boot_gpregret, 1);
+	out_str(" prev_stage=");
+	out_hex(&boot_prev_stage, 1);
+	out_str(" prev_reset=");
+	print_hex32(boot_prev_reset);
 	out_str("\n");
 }
 
@@ -1020,6 +1062,9 @@ static void usb_status_cb(enum usb_dc_status_code status, const uint8_t *param)
 	if (status == USB_DC_RESET || status == USB_DC_CONNECTED || status == USB_DC_CONFIGURED) {
 		usb_host_seen = true;
 	}
+	if (status == USB_DC_CONFIGURED) {
+		stage_advance(BOOT_STAGE_USB_CONFIGURED);
+	}
 }
 
 /*
@@ -1059,13 +1104,23 @@ int main(void)
 	int64_t last_dtr_check = 0;
 
 	/* Very first: remember why we were reset and drop the bootloader magic */
-	capture_boot_state();
+	if (capture_boot_state()) {
+		/*
+		 * Started by the bootloader's soft reset (or power-on) and not yet
+		 * reset once: leave a marker and restart through the bootloader,
+		 * before clocks and USB are touched. The next boot sees the
+		 * marker and goes on, so this happens at most once per cycle.
+		 */
+		stage_set(boot_marker_value());
+		sys_reboot(SYS_REBOOT_COLD);
+	}
 
 	/* LEDs */
 	gpio_pin_configure_dt(&led_red, GPIO_OUTPUT_INACTIVE);
 	gpio_pin_configure_dt(&led_green, GPIO_OUTPUT_INACTIVE);
 	gpio_pin_configure_dt(&led_blue, GPIO_OUTPUT_INACTIVE);
 	update_state_leds();
+	stage_advance(BOOT_STAGE_LED_INIT);
 
 	/* The RADIO needs the HF crystal */
 	if (radio_hfclk_start() != 0) {
@@ -1076,14 +1131,19 @@ int main(void)
 		}
 	}
 
+	stage_advance(BOOT_STAGE_HFXO);
+
 	/* USB CDC ACM */
 	out_init(cdc_dev);
+	stage_advance(BOOT_STAGE_USB_ENABLING);
 	if (!device_is_ready(cdc_dev) || usb_enable(usb_status_cb) != 0) {
 		for (;;) {
 			gpio_pin_toggle_dt(&led_red);
 			k_msleep(1000);
 		}
 	}
+	stage_advance(BOOT_STAGE_USB_ENABLED);
+	stage_advance(BOOT_STAGE_MAIN_LOOP);
 
 	for (;;) {
 		/* Commands from the host */

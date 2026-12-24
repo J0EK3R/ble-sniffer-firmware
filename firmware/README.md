@@ -83,6 +83,60 @@ Not changed: the entry sequence (it works; entering the bootloader succeeded eve
 does not return: bounded HFXO wait with a retry in `radio_hfclk_start()`, entry via the double-reset RAM magic.
 Verification is on real hardware only (checklist in [../RELEASING.md](../RELEASING.md)).
 
+### Boot stages and the one-shot self-reset (2.2.3, task 182)
+
+2.2.2 did not cure the hang (it also happens after button entry; only a pin reset helps; the USB watchdog did not
+help). 2.2.3 therefore adds a diagnostic and one more fix attempt (`src/boot_guard.h`, `capture_boot_state()`).
+
+**Stage byte** in `NRF_POWER->GPREGRET2` (retained over all resets except power-on). Chosen instead of a `__noinit`
+RAM word because the Adafruit bootloader keeps its double-reset magic in RAM and its stack/data may overwrite
+anything; as far as known it uses only `GPREGRET` (DFU magics) of the two registers. This is from memory of the
+bootloader sources, which are not in this repository; if it did write `GPREGRET2`, `prev_stage` would show
+implausible values and the marker logic still cannot loop (see below).
+
+| value | stage |
+|---|---|
+| `0` | nothing written (power-on, or older firmware) |
+| `1` | `main()` entered, boot state captured |
+| `2` | LED GPIOs configured |
+| `3` | HFXO running |
+| `4` | about to call `usb_enable()` |
+| `5` | `usb_enable()` returned |
+| `6` | main loop reached |
+| `7` | USB configured by the host (everything worked) |
+| bit 7 (`8x`) | one-shot self-reset marker (`81` = marker set, reset requested at stage 1) |
+
+At start `RESETREAS` and the stage byte are saved, then `RESETREAS` is cleared (write 1). `info` ends with
+`reset=<hex8> gpregret=<hex2> prev_stage=<hex2> prev_reset=<hex8>`: `prev_stage` is the byte the previous run left (a
+hang shows its last stage; `06` after a normal idle run without a host, `07` with a host), `prev_reset` is the
+`RESETREAS` that ended it (the same value as `reset=`, since it is cleared at every start). The `caps` token is unchanged.
+
+**Self-reset.** If the marker is not set and `RESETREAS` has none of pin / watchdog / System-OFF wake / LPCOMP / debug /
+NFC / VBUS (i.e. it is `0` or only soft reset / lockup: the reset a bootloader does after a flash), `main()` writes the
+marker (`81`) and calls `sys_reboot()` before touching LEDs, clocks or USB. The reset passes through the bootloader
+again and the application starts a second time. That boot sees the marker and goes on; the first write of the stage
+byte (`1`) clears the marker. It cannot loop: the decision needs "marker not set", the marker is written before
+the reset and cleared only by a boot that does not reset. A power-on (RESETREAS also `0`) costs one extra bootloader
+pass; the reset button, the double-press entry and a replug with the host's VBUS are unaffected.
+
+**Soft reset instead of a watchdog reset.** On the nRF52840 a watchdog reset and `SYSRESETREQ` reset the same
+peripherals (everything except debug, the retained registers and RAM); the only peripheral-level difference to a pin
+reset is the debug logic, which USB does not use. A WDT reset would therefore not be "closer" to a pin reset, and the
+WDT cannot be stopped once started and keeps its configuration over the reset, which could re-reset the bootloader
+in a loop. So the soft reset was chosen. What it can change: the second start comes from a clean bootloader pass
+that was not preceded by the USB mass storage session, with RESETREAS and GPREGRET in the state of a normal boot.
+
+**Bootloader 0.7.x without a SoftDevice (conclusion, not proven).** From memory of the Adafruit nRF52 bootloader
+(sources not available offline): after the UF2 write `check_dfu_mode()`'s caller resets with `NVIC_SystemReset()`,
+the next start finds a valid application at `0x1000` and `bootloader_app_start()` jumps to it through the MBR
+(it re-points `SCB->VTOR`, sets up the MBR vector forward and, when a SoftDevice is present, calls `sd_softdevice_vector_table_base_set`;
+without a SoftDevice it only forwards the vector table). Differences against a pin-reset start that the application can
+see: RESETREAS (`SREQ` instead of `RESETPIN`) and no pending double-reset wait. 0.2.13 and 0.7.1 differ in the USB stack
+(0.7.x: TinyUSB) and in what stays configured (clock, USB regulator events, `POWER` USBDETECTED/USBPWRRDY events that
+the Zephyr nrfx USB driver waits for). The first flash over Nordic firmware (SoftDevice present) returned; later ones
+(`SoftDevice: not found`) hang. The 2.2.3 stage bytes will show where the application stops; the next real-device
+test decides between "reset cured it" and "hang is after `usb_enable()` (USB power events)".
+
 ### What was confirmed from sources (2026-12-23)
 
 | Fact | Source |
