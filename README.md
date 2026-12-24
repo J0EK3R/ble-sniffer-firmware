@@ -225,8 +225,8 @@ resumes.
 Output is queued in a ring buffer and never blocks the receiver; if the host reads too slowly,
 reports are dropped and announced with `I drop n=<count>` (hosts ignore unknown `I` lines).
 `info` additionally shows `mode=xn297l|ble caps=<list>` (and the BLE settings in BLE mode). `caps` is a
-comma separated list of capabilities; firmware 2.2.0 reports `caps=ble,uf2boot` (`uf2boot` = understands
-`bootloader uf2`). Hosts must compare the tokens, not the whole string; unknown tokens are ignored. Older
+comma separated list of capabilities; firmware 2.2.x reports `caps=ble,uf2boot` (`uf2boot` = understands
+`bootloader uf2`). Since 2.2.2 `info` ends with `reset=<hex8> gpregret=<hex2>` (NRF_POWER RESETREAS / GPREGRET seen at start-up; `00000004` = soft reset, `00000001` = pin reset; GPREGRET is cleared at start). Since 2.2.3 it also ends with `prev_stage=<hex2> prev_reset=<hex8>` (boot stage the previous run reached, kept in RAM since 2.2.4 - `00` = unknown, e.g. after a power-on; and the RESETREAS that ended it; RESETREAS is cleared at every start, see [firmware/README.md](firmware/README.md#return-after-a-flash-task-182)). Since 2.2.4 it ends with `usbreg=<hex2> kicks=<n>` (NRF_POWER USBREGSTATUS at start-up and how often the firmware had to generate the missing USB "power ready" event). Since 2.2.5 it also ends with `hf=<hex4> prev_hf=<hex4>` (record of the HF crystal start of this and of the previous run: outcome nibble `0` ok / `1` ok after an interrupt kick / `2` ok after a retry / `3` gave up / `F` start never finished, then attempts and register flags, see `firmware/src/boot_guard.h`; `0000` = unknown). Hosts must compare the tokens, not the whole string; unknown tokens are ignored. Older
 firmware answers `bootloader` with `E unknown command (try 'help')`.
 
 The XN297L 250 kbps mode is not supported (the nRF52840 has no 250 kbps proprietary mode).
@@ -552,7 +552,7 @@ The PHY is not representable in the record except for the PHY bits of the flags 
 | Part | Verified |
 |---|---|
 | Firmware build (Zephyr 3.7.0, SDK 0.16.8), UF2 at `0x1000` | ✅ (2.2.0: 48.2 kB flash, 34.9 kB RAM; the build is byte-identical for other build and source directories) |
-| `bootloader uf2` (firmware 2.2.0): GPREGRET magic `0x57` taken from the bootloader sources | host / source checks ✅; the **command is not yet confirmed on a real dongle** (checklist in [RELEASING.md](RELEASING.md)); releases stay pre-releases until then |
+| `bootloader uf2` (firmware 2.2.x; 2.2.0/2.2.1: after a command-entered flash the dongle stayed in a steady-red state without USB until a reset-button press, fix attempt in 2.2.2 not yet confirmed): GPREGRET magic `0x57` taken from the bootloader sources | host / source checks ✅; the **command is not yet confirmed on a real dongle** (checklist in [RELEASING.md](RELEASING.md)); releases stay pre-releases until then |
 | Flashing 2.2.0 with ble-sniffer-studio (Windows in a virtual machine, 2026-12-23) | firmware written ✅; the dongle came back only after replugging it, probably because of the USB pass-through by vendor / product id (not proven) |
 | BLE sniffer advertising scan (firmware 2.0.0 / 2.1.0, interface `xn297l_ble`) | host side unit tests ✅; on hardware ✅ (Wireshark and ble-sniffer-studio) |
 | BLE connection following (firmware 2.1.0): channel selection #1 / #2 (Core Spec sample data), follow logic (C code compiled on the host and compared with a Python model), host side | unit tests ✅; on hardware with ble-sniffer-studio ✅ (2026-12-23, two different hubs: connection caught, service discovery, connection parameter and channel map updates, data packets); **not yet tested in Wireshark** |

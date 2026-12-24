@@ -21,6 +21,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -33,9 +34,15 @@ SCHEMA = 1
 NAME = "ble-sniffer-firmware"
 BOARD = "nrf52840_mdk_usb_dongle"
 BOOTLOADER = {
-    "model": "nRF52840 MDK USB Dongle",   # INFO_UF2.TXT "Model:"
+    "model": "nRF52840 MDK USB Dongle",   # INFO_UF2.TXT "Model:" (primary identity, bootloader 0.2.13)
     "board_id": "nRF52840-Dongle-v1",     # INFO_UF2.TXT "Board-ID:"
     "min_version": "0.2.13",
+    # Further identities the studio accepts (form defined by ble-sniffer-studio task 181). The
+    # primary pair stays the 0.2.13 one: older studios only read the three keys above.
+    "accepted": [
+        {"model": "Makerdiary nRF52840 MDK USB Dongle",     # bootloader 0.7.1 (Jul 20 2023)
+         "board_id": "nRF52840-MDK-USB-DONGLE"},
+    ],
 }
 CAPS = ["ble", "uf2boot"]
 FAMILY_ID = 0xADA52840                    # CONFIG_BUILD_OUTPUT_UF2_FAMILY_ID in firmware/prj.conf
@@ -119,7 +126,7 @@ def build_manifest(version, tag, commit, uf2_name, data, min_studio):
         "version": version,
         "tag": tag,
         "board": BOARD,
-        "bootloader": dict(BOOTLOADER),
+        "bootloader": copy.deepcopy(BOOTLOADER),
         "caps": list(CAPS),
         "uf2": {
             "file": uf2_name,
