@@ -60,82 +60,84 @@ ring (at most 100 ms), stop the receiver, write `0x57` to `NRF_POWER->GPREGRET`,
 The command is refused unless the argument is `uf2` and the receiver is stopped. `CONFIG_REBOOT=y` is needed for
 `sys_reboot()`.
 
-### Return after a flash (2.2.2, task 182)
+### Return after a flash (task 182)
 
-Measured on real hardware (UF2 bootloader 0.7.1, 2.2.1): after a flash that started with `bootloader uf2` the dongle
-was absent from USB with a **steady red LED** until the reset button was pressed (then 2.2.1 ran at once); after
-button entry it returned. Steady red is the application's normal "stopped" LED, set right after the GPIO setup in
-`main()`: so the application runs, the bootloader is not involved (no `2886:F00F`), and what is missing is the dongle
-appearing on the USB bus (or, less likely, the unbounded HFXO wait before `usb_enable()`). The sources of the
-bootloader are not part of this repository and the code shows no difference in the application between the two
-paths except `RESETREAS` (soft reset instead of pin reset) and `GPREGRET`; the exact trigger was therefore **not
-proven**. 2.2.2 changes the following, all cheap and independent of the unknown cause:
+**Symptom** (UF2 bootloader 0.7.1, firmware 2.2.1 to 2.2.3, measured on real hardware 2026-12-24): after a flash the
+dongle stays off the USB bus (no `lsusb` entry, no `2886:F00F`) with a **steady red LED** (the application's
+"stopped" LED, so the application runs) until the reset button is pressed; then the new image runs at once. It
+happens after entry by `bootloader uf2` and after entry by double press alike; only the first flash over the Nordic
+connectivity firmware (SoftDevice present) returned by itself. 2.2.2 (USB re-attach after 3 s) and 2.2.3 (soft reset
+at start, stage bytes in `GPREGRET2`) did not help.
 
-- `capture_boot_state()` is the first call in `main()`: `RESETREAS` and `GPREGRET` are read into statics and `GPREGRET`
-  is cleared (no stale magic can reach a later boot). `info` ends with `reset=<hex8> gpregret=<hex2>` so the next
-  test shows which reset started the application.
-- `usb_enable()` gets a status callback; `usb_watchdog()` in the main loop waits 3 s for a USB bus reset from the host
-  and, if none came while VBUS is present, does `usb_disable()`, 200 ms, `usb_enable()` (at most 3 times). This repeats
-  the driver's power handshake (USBDETECTED / USBPWRRDY, D+ pull-up) that a reset-button press otherwise provides.
-  Without VBUS nothing happens.
+**Which sources.** The 0.7.1 bootloader of the dongle is a binary only: [makerdiary/nrf52840-mdk-usb-dongle](https://github.com/makerdiary/nrf52840-mdk-usb-dongle)
+`firmware/uf2_bootloader/0.7.1/` (`...-0.7.1-nosd.hex`; its strings: `UF2 Bootloader 0.7.1 lib/nrfx (v2.0.0)
+lib/tinyusb (0.12.0-145-g9775e7691) lib/uf2 (remotes/origin/configupdate-9-gadbb8c7)`, Board-ID
+`nRF52840-MDK-USB-DONGLE`). It is built from [adafruit/Adafruit_nRF52_Bootloader](https://github.com/adafruit/Adafruit_nRF52_Bootloader)
+(tag `0.7.0` = `6f86906`, tinyusb submodule `9775e76`, uf2 submodule `adbb8c7`); makerdiary's own repository
+[makerdiary/uf2-bootloader](https://github.com/makerdiary/uf2-bootloader) stops at 0.2.x. The structure of `main()` was
+checked in the 0.7.1 hex by disassembly (`arm-zephyr-eabi-objdump -D`): the same order of calls, `GPREGRET = 0` at
+`0xF48B8`, the double-reset magic `0x5A1AD5` / `0x4EE5677E` and the variable at `0x20007F7C`. All line numbers below are
+`Adafruit_nRF52_Bootloader` tag `0.7.0` (0.2.13 checked for comparison, tag `0.2.13`).
 
-Not changed: the entry sequence (it works; entering the bootloader succeeded every time). Fallbacks if the dongle still
-does not return: bounded HFXO wait with a retry in `radio_hfclk_start()`, entry via the double-reset RAM magic.
-Verification is on real hardware only (checklist in [../RELEASING.md](../RELEASING.md)).
+**What the bootloader does after the last UF2 block** (the earlier version of this README assumed a reset - wrong):
 
-### Boot stages and the one-shot self-reset (2.2.3, task 182)
-
-2.2.2 did not cure the hang (it also happens after button entry; only a pin reset helps; the USB watchdog did not
-help). 2.2.3 therefore adds a diagnostic and one more fix attempt (`src/boot_guard.h`, `capture_boot_state()`).
-
-**Stage byte** in `NRF_POWER->GPREGRET2` (retained over all resets except power-on). Chosen instead of a `__noinit`
-RAM word because the Adafruit bootloader keeps its double-reset magic in RAM and its stack/data may overwrite
-anything; as far as known it uses only `GPREGRET` (DFU magics) of the two registers. This is from memory of the
-bootloader sources, which are not in this repository; if it did write `GPREGRET2`, `prev_stage` would show
-implausible values and the marker logic still cannot loop (see below).
-
-| value | stage |
+| Step | Source |
 |---|---|
-| `0` | nothing written (power-on, or older firmware) |
-| `1` | `main()` entered, boot state captured |
-| `2` | LED GPIOs configured |
-| `3` | HFXO running |
-| `4` | about to call `usb_enable()` |
-| `5` | `usb_enable()` returned |
-| `6` | main loop reached |
-| `7` | USB configured by the host (everything worked) |
-| bit 7 (`8x`) | one-shot self-reset marker (`81` = marker set, reset requested at stage 1) |
+| The last write completes the transfer: `numWritten >= numBlocks` -> `bootloader_dfu_update_process(DFU_UPDATE_APP_COMPLETE)` saves the settings page, the status becomes `BOOTLOADER_COMPLETE`; `wait_for_events()` returns | `src/usb/msc_uf2.c:189-229`, `lib/sdk11/components/libraries/bootloader_dfu/bootloader.c:72`, `:137-143` |
+| `check_dfu_mode()` calls `usb_teardown()` = simulated "USB removed" event: `USBPULLUP = 0`, `NVIC_DisableIRQ(USBD)`, `USBD->INTENCLR`, `USBD->ENABLE = 0`, `HFCLKSTOP` | `src/main.c:339`, `src/usb/usb.c:112-116`, tinyusb `src/portable/nordic/nrf5x/dcd_nrf5x.c:1072-1092` |
+| `board_teardown()`: SysTick off, LED PWM off, RTC1 stopped, `LFCLKSTOP`, all pins back to default | `src/main.c:201`, `src/boards/boards.c:132-162` |
+| **No reset.** `bootloader_app_is_valid()` -> `bootloader_app_start()`: `NVIC->ICER/ICPR` cleared, no SoftDevice: `SD_MBR_COMMAND_IRQ_FORWARD_ADDRESS_SET(0x1000)` (fallback: `*(0x20000000) = 0x1000`), then `bootloader_util_app_start()` loads MSP and the reset vector of the application and branches to it (the `NVIC_SystemReset()` at `main.c:230` is only reached without a valid application) | `src/main.c:222-230`, `bootloader.c:357-402`, `bootloader_util.c:69-107` |
+| `GPREGRET` is cleared if the bootloader was entered by a magic or double reset (`main.c:255`); `*dbl_reset_mem = 0` before the jump (`main.c:224`). `GPREGRET2`, `RESETREAS` and the POWER / CLOCK / USBD registers are **not** touched (the 0.7.1 binary has no store with offset `0x520` from the POWER base; the three `0x520` stores in it belong to the PWM / SPI base addresses) | `src/main.c:224, 255`, `src/boards/boards.c` |
+| RAM written by the bootloader: `0x20007F7C` (double-reset magic), its own data from `0x20008000` (linker `RAM`), the stack down from `0x20040000`, the MBR vector forward word at `0x20000000`. `0x20000008 ... 0x20007F7B` is never written | `linker/nrf52840.ld:28-35`, `main.c:397` |
+| 0.2.13 is the same flow with a SoftDevice (`sd_softdevice_disable()` before the jump); its `usb_teardown()` additionally disables the three USB power events of the SoftDevice | tag `0.2.13`, `src/main.c:222-263`, `src/usb/usb.c:120-141` |
 
-At start `RESETREAS` and the stage byte are saved, then `RESETREAS` is cleared (write 1). `info` ends with
-`reset=<hex8> gpregret=<hex2> prev_stage=<hex2> prev_reset=<hex8>`: `prev_stage` is the byte the previous run left (a
-hang shows its last stage; `06` after a normal idle run without a host, `07` with a host), `prev_reset` is the
-`RESETREAS` that ended it (the same value as `reset=`, since it is cleared at every start). The `caps` token is unchanged.
+**The USB power events.** `usb_init()` of the bootloader (no SoftDevice running) registers its own POWER handler and
+enables `USBDETECTED | USBREMOVED | USBPWRRDY` (`src/usb/usb.c:83-101`, `nrfx_power_usbevt_enable()`). The nrfx handler
+reads **and clears** each event before calling it (`nrfx_power_irq_handler()`, `drivers/src/nrfx_power.c`). So when the
+application starts, the events are gone, the regulator is ready (`USBREGSTATUS` = `VBUSDETECT | OUTPUTRDY`) and the
+`INTEN` bits are still set. After a pin reset the events are generated by the hardware again and stay latched in the
+registers until the application enables the interrupt. The Zephyr 3.7 driver (`drivers/usb/device/usb_dc_nrfx.c`)
+knows this case only half: `usb_dc_attach()` (line 1298-1307) synthesises `USBDETECTED` ("target application will not
+receive this event"), which only enables the peripheral and requests the HFXO (`case USBD_ATTACHED`, line 676); the
+step that starts the peripheral, enables the endpoints and **turns on the D+ pull-up** is `case USBD_POWERED`
+(line 689), triggered only by the `USBPWRRDY` event (line 516). It never arrives, `usb_enable()` returns without an
+error, the pull-up stays off and the host sees nothing: exactly "red LED, no USB device, cured by a pin reset".
+This is derived from the sources and fits every observation, but it is **not yet confirmed on hardware** (the test of
+2.2.4 decides; `usbreg=` / `kicks=` in `info` show it). Likewise inferred: the first flash over Nordic firmware
+returned because there a SoftDevice is present and `bootloader_app_start()` runs the MBR / SoftDevice start-up and
+`sd_softdevice_disable()` first (`main.c:213-221`), which resets the POWER state again.
 
-**Self-reset.** If the marker is not set and `RESETREAS` has none of pin / watchdog / System-OFF wake / LPCOMP / debug /
-NFC / VBUS (i.e. it is `0` or only soft reset / lockup: the reset a bootloader does after a flash), `main()` writes the
-marker (`81`) and calls `sys_reboot()` before touching LEDs, clocks or USB. The reset passes through the bootloader
-again and the application starts a second time. That boot sees the marker and goes on; the first write of the stage
-byte (`1`) clears the marker. It cannot loop: the decision needs "marker not set", the marker is written before
-the reset and cleared only by a boot that does not reset. A power-on (RESETREAS also `0`) costs one extra bootloader
-pass; the reset button, the double-press entry and a replug with the host's VBUS are unaffected.
+**Why the earlier attempts failed.** 2.2.2's `usb_disable()`/`usb_enable()` repeats `DETECTED` only, the regulator
+stays ready, again no `USBPWRRDY`. 2.2.3's soft reset assumed the bootloader had reset before the jump (it did not) and,
+and a system reset keeps the USB regulator running, so it probably does not regenerate the event either (not measured
+separately: the hang was also seen with it active). The stage bytes in `GPREGRET2` were lost because a pin reset clears `GPREGRET2` (`prev_stage`
+read `00` after a normal run + reset button, the bootloader binary never writes `POWER+0x520`).
 
-**Soft reset instead of a watchdog reset.** On the nRF52840 a watchdog reset and `SYSRESETREQ` reset the same
-peripherals (everything except debug, the retained registers and RAM); the only peripheral-level difference to a pin
-reset is the debug logic, which USB does not use. A WDT reset would therefore not be "closer" to a pin reset, and the
-WDT cannot be stopped once started and keeps its configuration over the reset, which could re-reset the bootloader
-in a loop. So the soft reset was chosen. What it can change: the second start comes from a clean bootloader pass
-that was not preceded by the USB mass storage session, with RESETREAS and GPREGRET in the state of a normal boot.
+**Fix (2.2.4).** `usb_power_guard()` in the main loop: if the driver has not reported `USB_DC_CONNECTED` 150 ms after
+`usb_enable()` and `USBREGSTATUS` shows VBUS and a ready regulator, it sets `NRF_POWER->EVENTS_USBPWRRDY = 1` by
+hand. The driver's POWER interrupt is already enabled by `usb_enable()`, its handler turns the event into
+`USBD_POWERED` exactly like the hardware event after a pin reset (the `ATTACHED` event synthesised by `usb_dc_attach()`
+is queued before it). Bounded to 6 attempts 150 ms apart; every third attempt also repeats `usb_disable()` /
+`usb_enable()`. Without VBUS (battery) or while the regulator is not ready nothing is done; after a normal start the
+driver reports `USB_DC_CONNECTED` within a few ms and the guard never fires (`kicks=0`).
 
-**Bootloader 0.7.x without a SoftDevice (conclusion, not proven).** From memory of the Adafruit nRF52 bootloader
-(sources not available offline): after the UF2 write `check_dfu_mode()`'s caller resets with `NVIC_SystemReset()`,
-the next start finds a valid application at `0x1000` and `bootloader_app_start()` jumps to it through the MBR
-(it re-points `SCB->VTOR`, sets up the MBR vector forward and, when a SoftDevice is present, calls `sd_softdevice_vector_table_base_set`;
-without a SoftDevice it only forwards the vector table). Differences against a pin-reset start that the application can
-see: RESETREAS (`SREQ` instead of `RESETPIN`) and no pending double-reset wait. 0.2.13 and 0.7.1 differ in the USB stack
-(0.7.x: TinyUSB) and in what stays configured (clock, USB regulator events, `POWER` USBDETECTED/USBPWRRDY events that
-the Zephyr nrfx USB driver waits for). The first flash over Nordic firmware (SoftDevice present) returned; later ones
-(`SoftDevice: not found`) hang. The 2.2.3 stage bytes will show where the application stops; the next real-device
-test decides between "reset cured it" and "hang is after `usb_enable()` (USB power events)".
+**Diagnostics.** The boot stage breadcrumb moved from `GPREGRET2` to two `__noinit` RAM words (`boot_diag_word`,
+`boot_diag_reset`; layout and stages in `src/boot_guard.h`). RAM is kept over every reset except a power-on, including
+the pin reset used to recover (the bootloader itself relies on that for its double-reset magic at `0x20007F7C`), and
+the bootloader never writes below `0x20007F7C` (table above). The words are only used if the linker placed them below
+that address (`diag_usable()`; they are at `0x20005E00` in the 2.2.4 build). `info` ends with
+`reset=<hex8> gpregret=<hex2> prev_stage=<hex2> prev_reset=<hex8> usbreg=<hex2> kicks=<n>`:
+
+| `prev_stage` | meaning |
+|---|---|
+| `00` | unknown (power-on, RAM invalid, or a previous firmware) |
+| `01`..`06` | `main()` entered / LEDs / HFXO / before `usb_enable()` / after it / main loop |
+| `07` | the USB driver reported `USB_DC_CONNECTED` (power ready, pull-up on) |
+| `08` | the host configured the device (everything worked) |
+
+`usbreg=03` is the expected value after a flash with a USB session in the bootloader (VBUS and ready regulator at the
+start, no new event to come); `kicks=1` (or more) then shows that the guard had to step in. A hang before `usb_enable()`
+would leave `prev_stage` at `01`-`04` after the reset button. Not changed: the entry sequence (it works).
 
 ### What was confirmed from sources (2026-12-23)
 
@@ -143,7 +145,7 @@ test decides between "reset cured it" and "hang is after `usb_enable()` (USB pow
 |---|---|
 | The bootloader the dongle reports (`UF2 Bootloader 0.2.13-42-g82464f9`, Model `nRF52840 MDK USB Dongle`, Board-ID `nRF52840-Dongle-v1`, Feb 3 2020) is built from commit `82464f9f6390724cc6c6e21cd285f8c799cdda6f` of [adafruit/Adafruit_nRF52_Bootloader](https://github.com/adafruit/Adafruit_nRF52_Bootloader) (commit date 2020-02-03; the board folder `src/boards/mdk_nrf52840_dongle` of that commit has the strings above) | `INFO_UF2.TXT` of the dongle ([bluetooth-protocols](https://github.com/J0EK3R/bluetooth-protocols/tree/main/Tools/nrf-sniffer-ble/firmware)), commit page |
 | `#define DFU_MAGIC_UF2_RESET 0x57`; at start-up `dfu_start = ... \|\| NRF_POWER->GPREGRET == DFU_MAGIC_UF2_RESET \|\| ...`, then `if (dfu_start) NRF_POWER->GPREGRET = 0;` (so the magic is not sticky) and `usb_init()` + `bootloader_dfu_start()` run the USB mass storage (UF2) mode | `src/main.c` lines 105, 164-168 of that commit; unchanged in current `master` (`c5c0ae3`, `DFU_MAGIC_UF2_RESET`, `check_dfu_mode()`) and in [makerdiary/uf2-bootloader](https://github.com/makerdiary/uf2-bootloader) (`4d08cbb`, 2020-02-04, same lines) |
-| The application area accepted by the UF2 writer is `0x1000 ... 0xAD000`; blocks need the family id `0xADA52840`, a payload of at most 256 bytes and a 256 byte aligned address; the file name is irrelevant; after the last block (`numWritten >= numBlocks`) the flash is flushed and the bootloader resets into the application | `src/usb/uf2/uf2cfg.h` (`USER_FLASH_START/END`, `UF2_FAMILY_ID`) and `ghostfat.c` of the commit |
+| The application area accepted by the UF2 writer is `0x1000 ... 0xAD000`; blocks need the family id `0xADA52840`, a payload of at most 256 bytes and a 256 byte aligned address; the file name is irrelevant; after the last block (`numWritten >= numBlocks`) the flash is flushed and the bootloader jumps into the application without a reset (see "Return after a flash") | `src/usb/uf2/uf2cfg.h` (`USER_FLASH_START/END`, `UF2_FAMILY_ID`) and `ghostfat.c` of the commit |
 | The bootloader itself sits at `0xE0000` (linker script, `UICR.BOOTLOADERADDR` is checked at start-up) | `src/linker/nrf52840_s140_v6.ld` of the commit |
 | Zephyr does not touch `GPREGRET` on reboot: `sys_arch_reboot()` is `NVIC_SystemReset()` | Zephyr 3.7.0 `arch/arm/core/cortex_m/scb.c` |
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tests of the boot stage markers and the one-shot self-reset (task 182, firmware 2.2.3):
+Tests of the boot stage breadcrumb and the USB power guard (task 182, firmware 2.2.4):
 the pure logic of firmware/src/boot_guard.h is compiled on the host, the wiring in main.c
 is pinned at source level.
 """
@@ -34,74 +34,86 @@ DRIVER = build_driver()
 def run(*lines):
     out = subprocess.run([DRIVER], input="\n".join(lines) + "\n", capture_output=True,
                          text=True, check=True)
-    return out.stdout.split()
+    return out.stdout.strip().splitlines()
+
+
+def body_of(name):
+    """Body of the static function `name` in main.c."""
+    return re.search(r"^static \w+ %s\(.*?^}" % name, MAIN, re.M | re.S).group(0)
 
 
 @unittest.skipIf(DRIVER is None, "no C compiler")
 class Logic(unittest.TestCase):
-    def test_soft_reset_without_marker_resets(self):
-        # SREQ (bit 2), nothing (0, power-on or cleared by the bootloader), LOCKUP (bit 3)
-        self.assertEqual(run("reas 4 0", "reas 0 0", "reas 8 0", "reas 4 3"), ["reset=1"] * 4)
+    def test_pack_layout(self):
+        self.assertEqual(run("pack 0", "pack 7", "pack 8"), ["D1A600FF", "D1A607F8", "D1A608F7"])
 
-    def test_fresh_causes_do_not_reset(self):
-        for bit in (0, 1, 16, 17, 18, 19, 20):
-            self.assertEqual(run("reas %x 0" % (1 << bit)), ["reset=0"], bit)
-        self.assertEqual(run("reas 5 0"), ["reset=0"])       # pin reset together with SREQ
+    def test_unpack_roundtrip(self):
+        for stage in range(0, 9):
+            word = run("pack %x" % stage)[0]
+            self.assertEqual(run("unpack " + word), ["ok %02X" % stage])
 
-    def test_marker_blocks_every_reason(self):
-        for reas in (0, 4, 8, 1, 2):
-            self.assertEqual(run("reas %x 81" % reas), ["reset=0"], reas)
-            self.assertEqual(run("reas %x 87" % reas), ["reset=0"], reas)
+    def test_unpack_rejects_garbage(self):
+        # power-on RAM, a wrong magic, a wrong complement
+        for word in ("00000000", "FFFFFFFF", "12345678", "D1A60700", "D1A507F8", "D1A707F8"):
+            self.assertEqual(run("unpack " + word), ["bad 00"], word)
 
-    def test_cannot_loop(self):
-        # after the self-reset the register holds the marker value: the next boot never resets again
-        marker = run("marker")[0]
-        self.assertEqual(marker, "81")
-        self.assertEqual(run("reas 4 %s" % marker, "reas 0 %s" % marker), ["reset=0"] * 2)
-
-    def test_stage_advance_is_monotonic_and_keeps_marker(self):
-        self.assertEqual(run("adv 01 02", "adv 05 03", "adv 07 06", "adv 81 03", "adv 00 07"),
-                         ["02", "05", "07", "83", "07"])
+    def test_stage_advance_is_monotonic(self):
+        self.assertEqual(run("adv 01 02", "adv 05 03", "adv 07 06", "adv 08 07", "adv 00 08"),
+                         ["02", "05", "07", "08", "08"])
 
 
 class Wiring(unittest.TestCase):
     def test_version(self):
-        self.assertIn('#define FW_VERSION "2.2.3"', MAIN)
+        self.assertIn('#define FW_VERSION "2.2.4"', MAIN)
 
-    def test_gpregret2_and_gpregret_not_mixed(self):
-        # the bootloader magic register (index 0) is only written with the UF2 magic and 0
-        sets0 = re.findall(r"nrf_power_gpregret_set\(NRF_POWER, 0, ([^)]*)\)", MAIN)
-        self.assertEqual(sorted(sets0), ["0", "DFU_MAGIC_UF2_RESET"])
-        sets1 = re.findall(r"nrf_power_gpregret_set\(NRF_POWER, 1,", MAIN)
-        self.assertEqual(len(sets1), 2)      # stage_set + stage_advance only
+    def test_gpregret2_is_not_used(self):
+        # a pin reset clears it (measured with 2.2.3): the breadcrumb lives in RAM
+        self.assertNotIn("gpregret_set(NRF_POWER, 1", MAIN)
+        self.assertNotIn("gpregret_get(NRF_POWER, 1", MAIN)
+        self.assertNotIn("sys_reboot(SYS_REBOOT_COLD)", body_of("capture_boot_state"))
+
+    def test_breadcrumb_is_noinit_and_below_the_bootloader_ram(self):
+        self.assertRegex(MAIN, r"static uint32_t boot_diag_word __noinit;")
+        self.assertRegex(MAIN, r"static uint32_t boot_diag_reset __noinit;")
+        self.assertIn("#define BOOT_DIAG_RAM_LIMIT 0x20007F7Cu", MAIN)
+        body = body_of("stage_advance")
+        self.assertIn("diag_usable()", body)
 
     def test_resetreas_cleared_after_read(self):
-        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        body = body_of("capture_boot_state")
         self.assertLess(body.index("nrf_power_resetreas_get"), body.index("nrf_power_resetreas_clear"))
-        self.assertLess(body.index("boot_prev_stage = reg"), body.index("stage_set(BOOT_STAGE_MAIN_START)"))
-
-    def test_self_reset_is_first_thing_in_main(self):
-        body = re.search(r"^int main\(void\)\n\{.*?^}", MAIN, re.M | re.S).group(0)
-        reset = body.index("sys_reboot(SYS_REBOOT_COLD)")
-        self.assertIn("stage_set(boot_marker_value())", body[:reset])
-        self.assertLess(reset, body.index("gpio_pin_configure_dt"))
-        self.assertLess(reset, body.index("radio_hfclk_start"))
-        self.assertLess(reset, body.index("usb_enable"))
+        # the previous breadcrumb is read before it is restarted
+        self.assertLess(body.index("boot_diag_unpack"), body.index("boot_diag_pack(BOOT_STAGE_MAIN_START)"))
 
     def test_stage_order_in_main(self):
         body = re.search(r"^int main\(void\)\n\{.*?^}", MAIN, re.M | re.S).group(0)
         order = ["capture_boot_state()", "BOOT_STAGE_LED_INIT", "radio_hfclk_start", "BOOT_STAGE_HFXO",
                  "BOOT_STAGE_USB_ENABLING", "usb_enable(usb_status_cb)", "BOOT_STAGE_USB_ENABLED",
-                 "BOOT_STAGE_MAIN_LOOP"]
+                 "BOOT_STAGE_MAIN_LOOP", "usb_power_guard()"]
         pos = [body.index(x) for x in order]
         self.assertEqual(pos, sorted(pos))
-        self.assertIn("BOOT_STAGE_USB_CONFIGURED", MAIN.split("static void usb_status_cb")[1][:600])
+        cb = body_of("usb_status_cb")
+        self.assertIn("BOOT_STAGE_USB_POWERED", cb)
+        self.assertIn("BOOT_STAGE_USB_CONFIGURED", cb)
 
     def test_info_tokens(self):
-        body = re.search(r"^static void print_info\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        body = body_of("print_info")
         self.assertEqual(body.count('" mode=ble caps=ble,uf2boot"'), 1)
-        positions = [body.index(x) for x in ('" reset="', '" gpregret="', '" prev_stage="', '" prev_reset="')]
+        tokens = ('" reset="', '" gpregret="', '" prev_stage="', '" prev_reset="', '" usbreg="', '" kicks="')
+        positions = [body.index(x) for x in tokens]
         self.assertEqual(positions, sorted(positions))
+
+    def test_power_guard_generates_the_event_only_with_power(self):
+        body = body_of("usb_power_guard")
+        # bounded, needs VBUS and a ready regulator, sets the event flag by hand, stops once powered
+        self.assertIn("usb_host_seen", body)
+        self.assertIn("tries >= USB_POWER_TRIES_MAX", body)
+        self.assertIn("NRF_POWER->EVENTS_USBPWRRDY = 1", body)
+        self.assertLess(body.index("nrf_power_usbregstatus_vbusdet_get"),
+                        body.index("NRF_POWER->EVENTS_USBPWRRDY = 1"))
+        self.assertLess(body.index("nrf_power_usbregstatus_outrdy_get"),
+                        body.index("NRF_POWER->EVENTS_USBPWRRDY = 1"))
+        self.assertIn("usb_kicks++", body)
 
 
 if __name__ == "__main__":

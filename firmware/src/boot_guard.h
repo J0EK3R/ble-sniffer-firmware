@@ -1,15 +1,21 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * boot_guard.h - pure logic of the boot stage markers and the one-shot
- * self-reset (task 182, firmware 2.2.3). No Zephyr / nrfx dependency, so the
- * host tests compile it with a plain C compiler (tests/c/boot_guard_driver.c).
+ * boot_guard.h - pure logic of the boot stage breadcrumb (task 182, firmware
+ * 2.2.4). No Zephyr / nrfx dependency, so the host tests compile it with a
+ * plain C compiler (tests/c/boot_guard_driver.c).
  *
- * One byte lives in NRF_POWER->GPREGRET2 (retained over every reset except a
- * power-on; the Adafruit UF2 bootloader only uses GPREGRET for its magics):
+ * The breadcrumb is one 32 bit word in a `__noinit` RAM variable of the
+ * application (see main.c). RAM is kept over every reset except a power-on,
+ * and the UF2 bootloader of the dongle only writes RAM at 0x20007F7C and from
+ * 0x20008000 upwards (and 0x20000000 for the MBR vector forward address), see
+ * firmware/README.md "Return after a flash". GPREGRET2 is NOT usable: a pin
+ * reset clears it (measured, 2.2.3), RAM survives a pin reset.
  *
- *   bit 7     BOOT_SELF_RESET_MARKER  "the application already reset itself once"
- *   bit 6..4  unused (0)
- *   bit 3..0  boot stage, see enum boot_stage
+ * Word layout (self validating, a power-on leaves random RAM):
+ *
+ *   bit 31..16  BOOT_DIAG_MAGIC (0xD1A6)
+ *   bit 15..8   boot stage, see enum boot_stage
+ *   bit  7..0   bitwise complement of the stage
  */
 #ifndef BOOT_GUARD_H
 #define BOOT_GUARD_H
@@ -17,7 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Boot stages written to the low nibble of GPREGRET2 (monotonic within one boot) */
+/* Boot stages (monotonic within one boot) */
 enum boot_stage {
 	BOOT_STAGE_NONE = 0x0,          /* nothing written (power-on, or old firmware) */
 	BOOT_STAGE_MAIN_START = 0x1,    /* main() entered, boot state captured          */
@@ -26,51 +32,39 @@ enum boot_stage {
 	BOOT_STAGE_USB_ENABLING = 0x4,  /* about to call usb_enable()                   */
 	BOOT_STAGE_USB_ENABLED = 0x5,   /* usb_enable() returned                        */
 	BOOT_STAGE_MAIN_LOOP = 0x6,     /* main loop reached                            */
-	BOOT_STAGE_USB_CONFIGURED = 0x7,/* the host configured the device (all good)    */
+	BOOT_STAGE_USB_POWERED = 0x7,   /* the USB driver reported USB_DC_CONNECTED     */
+	BOOT_STAGE_USB_CONFIGURED = 0x8,/* the host configured the device (all good)    */
 };
 
-#define BOOT_STAGE_MASK 0x0Fu
-#define BOOT_SELF_RESET_MARKER 0x80u
+#define BOOT_DIAG_MAGIC 0xD1A60000u
 
-/* RESETREAS bits that mean "the chip was really reset from outside" */
-#define RESETREAS_RESETPIN (1u << 0)
-#define RESETREAS_DOG      (1u << 1)
-#define RESETREAS_OFF      (1u << 16)   /* wake from System OFF (GPIO)  */
-#define RESETREAS_LPCOMP   (1u << 17)
-#define RESETREAS_DIF      (1u << 18)   /* debug interface              */
-#define RESETREAS_NFC      (1u << 19)
-#define RESETREAS_VBUS     (1u << 20)
-#define RESETREAS_FRESH (RESETREAS_RESETPIN | RESETREAS_DOG | RESETREAS_OFF | \
-			 RESETREAS_LPCOMP | RESETREAS_DIF | RESETREAS_NFC | RESETREAS_VBUS)
+/* Pack a stage into the self validating word */
+static inline uint32_t boot_diag_pack(uint8_t stage)
+{
+	return BOOT_DIAG_MAGIC | ((uint32_t)stage << 8) | (uint8_t)~stage;
+}
 
 /*
- * Decide whether the application must reset itself once, before touching
- * clocks or USB. True only if the marker is NOT set (so it can never repeat:
- * the next boot sees the marker) and RESETREAS shows none of the "fresh"
- * causes, i.e. it is 0 (power-on, or cleared by the bootloader) or only
- * SREQ / LOCKUP (the soft reset the bootloader does after a flash).
+ * Unpack a word: true and *stage set if it is a valid breadcrumb, false (and
+ * *stage = 0) for anything else (random RAM after a power-on, a word that
+ * was never written).
  */
-static inline bool boot_needs_self_reset(uint32_t resetreas, uint8_t reg)
+static inline bool boot_diag_unpack(uint32_t word, uint8_t *stage)
 {
-	if ((reg & BOOT_SELF_RESET_MARKER) != 0u) {
+	const uint8_t value = (uint8_t)(word >> 8);
+
+	if ((word & 0xFFFF0000u) != BOOT_DIAG_MAGIC || (uint8_t)~value != (uint8_t)word) {
+		*stage = 0;
 		return false;
 	}
-	return (resetreas & RESETREAS_FRESH) == 0u;
+	*stage = value;
+	return true;
 }
 
-/* Register value that requests the self-reset (marker + the stage reached) */
-static inline uint8_t boot_marker_value(void)
+/* New stage value: `stage` only if it is further than the current one */
+static inline uint8_t boot_stage_advance(uint8_t current, uint8_t stage)
 {
-	return (uint8_t)(BOOT_SELF_RESET_MARKER | BOOT_STAGE_MAIN_START);
-}
-
-/* New register value for `stage`, only if it is further than the current one; keeps the marker */
-static inline uint8_t boot_stage_advance(uint8_t reg, uint8_t stage)
-{
-	if ((reg & BOOT_STAGE_MASK) >= stage) {
-		return reg;
-	}
-	return (uint8_t)((reg & ~BOOT_STAGE_MASK) | (stage & BOOT_STAGE_MASK));
+	return (current >= stage) ? current : stage;
 }
 
 #endif /* BOOT_GUARD_H */

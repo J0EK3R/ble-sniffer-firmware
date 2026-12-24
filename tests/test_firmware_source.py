@@ -70,9 +70,9 @@ class BootloaderCommand(unittest.TestCase):
         self.assertIn("#define DFU_MAGIC_UF2_RESET 0x57u", MAIN)
         self.assertEqual(len(re.findall(r"0x57", MAIN)), 2)   # the define and its comment
         uses = [m.start() for m in re.finditer(r"nrf_power_gpregret_set", MAIN)]
-        self.assertEqual(len(uses), 4)    # the magic in the entry sequence, the clear (0) at boot, 2x GPREGRET2 stage byte
+        self.assertEqual(len(uses), 2)    # the magic in the entry sequence, the clear (0) at boot
         self.assertIn("nrf_power_gpregret_set", function_body("enter_uf2_bootloader"))
-        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        body = re.search(r"^static void capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
         self.assertIn("nrf_power_gpregret_set(NRF_POWER, 0, 0)", body)
 
     def test_reset_sequence(self):
@@ -83,10 +83,10 @@ class BootloaderCommand(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
 
     def test_gpregret_read_only_for_the_boot_diagnostic(self):
-        # read once in capture_boot_state() (reported by info), never used for decisions
-        # read once for GPREGRET (info), GPREGRET2 stage reads are separate (index 1)
+        # read once in capture_boot_state() (reported by info), never used for decisions;
+        # GPREGRET2 (index 1) is not used at all since 2.2.4 (a pin reset clears it)
         self.assertEqual(len(re.findall(r"nrf_power_gpregret_get\(NRF_POWER, 0\)", MAIN)), 1)
-        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        body = re.search(r"^static void capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
         self.assertIn("nrf_power_gpregret_get(NRF_POWER, 0)", body)
 
     def test_reboot_enabled(self):
@@ -114,7 +114,7 @@ class BootState(unittest.TestCase):
         self.assertLess(body.index("capture_boot_state()"), body.index("radio_hfclk_start"))
 
     def test_capture_clears_gpregret_and_resetreas(self):
-        body = re.search(r"^static bool capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
+        body = re.search(r"^static void capture_boot_state\(void\).*?^}", MAIN, re.M | re.S).group(0)
         self.assertIn("nrf_power_resetreas_get", body)
         self.assertIn("nrf_power_gpregret_set(NRF_POWER, 0, 0)", body)
         self.assertIn("nrf_power_resetreas_clear", body)
@@ -126,9 +126,10 @@ class BootState(unittest.TestCase):
         self.assertLess(body.index('" bfollow="'), body.index('" reset="'))   # appended at the end
 
     def test_usb_guard_is_bounded_and_needs_vbus(self):
-        body = function_body("usb_watchdog")
-        self.assertIn("USB_REATTACH_MAX", body)
+        body = function_body("usb_power_guard")
+        self.assertIn("USB_POWER_TRIES_MAX", body)
         self.assertIn("nrf_power_usbregstatus_vbusdet_get", body)
+        self.assertIn("nrf_power_usbregstatus_outrdy_get", body)
         self.assertIn("usb_enable(usb_status_cb)", MAIN)
 
     def test_only_the_entry_sequence_sets_the_magic(self):
